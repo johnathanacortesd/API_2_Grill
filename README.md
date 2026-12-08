@@ -42,6 +42,18 @@ El acceso a la interfaz de producción está resguardado mediante autenticación
 
 ## 🚀 Funcionalidades
 
+### Proceso en segundo plano: la app ya no queda en blanco (v4.94)
+
+- El proceso corre en un hilo de fondo del servidor, fuera de la ejecución de
+  la página. Antes corría dentro de ella: en corridas largas (10+ minutos),
+  si la conexión del navegador se cortaba la app quedaba en blanco y el
+  resultado se perdía.
+- La página consulta el avance cada 2 s. La URL lleva `?job=<id>`: si la
+  página se recarga o se reconecta, retoma el mismo proceso y muestra el
+  resultado al terminar (se guarda hasta 3 horas).
+- Avisos (p. ej. límite de filas) y errores vuelven al formulario con el
+  mensaje visible.
+
 ### Dossieres grandes por lotes (v4.93)
 
 - El límite por archivo sube de 1.000 a **10.000 filas**.

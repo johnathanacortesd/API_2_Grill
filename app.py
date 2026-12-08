@@ -68,7 +68,7 @@ from pipeline import (process_dossier, leer_columnas_xlsx, sugerir_columna,
                       cargar_ids_analizados_desde_sheets, cargar_hoja_analizadas)
 
 # Versión visible de la app (se muestra en el encabezado). Actualizar en cada release.
-APP_VERSION = "v4.93"
+APP_VERSION = "v4.94"
 
 # v4.74: versión general del motor de Defensoría. No hay cliente fijo: el
 # análisis depende de la marca, los alias y los voceros que se escriban (o
@@ -651,88 +651,100 @@ def _render_resultados(vista: list, analisis: dict, tiempos: list) -> None:
                              "% del total", format="%.1f%%", min_value=0, max_value=100, color="gray")})
 
 
+# v4.94: el proceso corre en un hilo de fondo, fuera de la ejecución de la
+# página. Antes corría dentro de ella: si la conexión del navegador se cortaba
+# en una corrida larga (10+ min con lotes), la app quedaba en blanco y el
+# resultado se perdía. Ahora la página solo consulta el avance cada 2 s y, si
+# se recarga, retoma el mismo trabajo por el parámetro ?job= de la URL.
+import threading
+import uuid
+
+_TRABAJO_TTL_SEG = 3 * 3600
+
+
+@st.cache_resource
+def _trabajos() -> dict:
+    """Registro de trabajos del servidor (compartido entre sesiones)."""
+    return {}
+
+
+def _limpiar_trabajos_viejos() -> None:
+    ahora = time.time()
+    for k, j in list(_trabajos().items()):
+        if ahora - float(j.get("t_fin") or j.get("t0") or ahora) > _TRABAJO_TTL_SEG:
+            _trabajos().pop(k, None)
+
+
+def _correr_trabajo(job: dict, blob: bytes, region_map, internet_map, ai_config) -> None:
+    def _avance(pct, msg):
+        job["pct"], job["msg"] = pct, msg
+
+    try:
+        job["result"] = process_dossier(
+            io.BytesIO(blob), region_map, internet_map, progress=_avance,
+            ai_config=ai_config,
+            # v4.56: el tiempo reportado cubre todo el proceso.
+            t_inicio=job["t0"])
+        job["estado"] = "listo"
+    except LimiteFilasError as exc:
+        job["error"], job["estado"] = f"⚠️ {exc}", "aviso"
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Fallo en el proceso de limpieza")
+        job["error"], job["estado"] = f"El proceso se interrumpió: {exc}", "error"
+    finally:
+        job["t_fin"] = time.time()
+
+
 def run_cleaning_process(df_file, file_meta=None, ai_config=None):
+    """Carga la configuración (en la página, porque puede mostrar errores) y
+    lanza el proceso en segundo plano. Devuelve el id del trabajo o None."""
     file_meta = file_meta or {}
     file_label = file_meta.get("name", "")
     size_lbl = _fmt_size(file_meta.get("size") or 0)
     if file_label and size_lbl:
         file_label = f"{file_label} ({size_lbl})"
-
     t_start = time.time()
-    panel = st.empty()
-    progress_bar = st.progress(0, text="Iniciando…")
-
-    def paint(pct, msg):
-        elapsed = _fmt_elapsed(time.time() - t_start)
-        active = _active_step(pct, msg)
-        panel.markdown(_render_live_html(pct, msg, elapsed, file_label, active), unsafe_allow_html=True)
-        progress_bar.progress(min(100, max(0, int(pct))), text=msg)
-
-    paint(1, "Cargando configuración…")
-
-    with st.status("Procesando dossier…", expanded=True) as status_widget:
-        def on_progress(pct, msg):
-            paint(pct, msg)
-            status_widget.update(label=f"{int(pct)}% · {msg}")
-
+    st.markdown(_render_live_html(1, "Cargando configuración…", "0s", file_label, "load"),
+                unsafe_allow_html=True)
+    region_map, internet_map = load_config_from_sheets()
+    # v1.7: filtro de notas ya analizadas (Google Sheets). Se lee
+    # la hoja actual en cada corrida; si no se puede leer y el
+    # filtro está activado, se detiene sin procesar (el usuario
+    # puede desactivar el filtro y procesar todo).
+    ai_config_efectivo = ai_config
+    _excluir = bool(ai_config and ai_config.get("excluir_analizados"))
+    _refs = bool(ai_config and ai_config.get("referencias_sheets", False))
+    if _excluir or _refs:
+        st.caption("Leyendo notas ya analizadas (Google Sheets)…")
         try:
-            region_map, internet_map = load_config_from_sheets()
-            # v1.7: filtro de notas ya analizadas (Google Sheets). Se lee
-            # la hoja actual en cada corrida; si no se puede leer y el
-            # filtro está activado, se detiene sin procesar (el usuario
-            # puede desactivar el filtro y procesar todo).
-            ai_config_efectivo = ai_config
-            _excluir = bool(ai_config and ai_config.get("excluir_analizados"))
-            _refs = bool(ai_config and ai_config.get("referencias_sheets", False))
-            if _excluir or _refs:
-                paint(1, "Leyendo notas ya analizadas (Google Sheets)…")
-                try:
-                    # v1.30: una sola lectura para los IDs y los subtemas ya publicados.
-                    ids_analizados, referencias = cargar_hoja_analizadas(con_referencias=_refs)
-                except ErrorSheetsAnalizadas as exc:
-                    if _excluir:
-                        status_widget.update(
-                            label="No se pudo leer la hoja de notas ya analizadas",
-                            state="error")
-                        st.error(f"⚠️ {exc}")
-                        st.session_state["_error_proceso"] = f"⚠️ {exc}"
-                        return
-                    st.warning(f"⚠️ No se tomaron los subtemas de la hoja: {exc}")
-                    ids_analizados, referencias = None, []
-                ai_config_efectivo = dict(ai_config)
-                if _excluir:
-                    ai_config_efectivo["ids_analizados"] = ids_analizados
-                if referencias:
-                    ai_config_efectivo["referencias_sheets"] = referencias
-                    paint(1, f"Subtemas ya publicados en la hoja: {len(referencias)} notas recientes")
-                else:
-                    ai_config_efectivo.pop("referencias_sheets", None)
-            result = process_dossier(
-                df_file,
-                region_map,
-                internet_map,
-                progress=on_progress,
-                ai_config=ai_config_efectivo,
-                # v4.56: el tiempo reportado cubre desde que empezó el proceso
-                # (incluida la carga de configuración), no solo el pipeline.
-                t_inicio=t_start,
-            )
-            paint(100, "Limpieza completada")
-            status_widget.update(label="✓ Limpieza completada con éxito", state="complete")
-            time.sleep(0.4)
-        except LimiteFilasError as exc:
-            # v4.45: mensaje directo al usuario, sin el prefijo genérico de
-            # interrupción: el archivo supera el máximo de filas permitido.
-            status_widget.update(label="Límite de seguridad de filas superado", state="error")
-            st.error(f"⚠️ {exc}")
-            st.session_state["_error_proceso"] = f"⚠️ {exc}"
-            return
-        except Exception as exc:
-            logger.exception("Fallo en el proceso de limpieza")
-            status_widget.update(label="Error durante el procesamiento", state="error")
-            st.error(f"El proceso se interrumpió: {exc}")
-            raise
+            # v1.30: una sola lectura para los IDs y los subtemas ya publicados.
+            ids_analizados, referencias = cargar_hoja_analizadas(con_referencias=_refs)
+        except ErrorSheetsAnalizadas as exc:
+            if _excluir:
+                st.session_state["_error_proceso"] = f"⚠️ {exc}"
+                return None
+            st.warning(f"⚠️ No se tomaron los subtemas de la hoja: {exc}")
+            ids_analizados, referencias = None, []
+        ai_config_efectivo = dict(ai_config)
+        if _excluir:
+            ai_config_efectivo["ids_analizados"] = ids_analizados
+        if referencias:
+            ai_config_efectivo["referencias_sheets"] = referencias
+            st.caption(f"Subtemas ya publicados en la hoja: {len(referencias)} notas recientes")
+        else:
+            ai_config_efectivo.pop("referencias_sheets", None)
+    _limpiar_trabajos_viejos()
+    job_id = uuid.uuid4().hex[:12]
+    job = {"estado": "corriendo", "pct": 1, "msg": "Iniciando…", "t0": t_start,
+           "file_label": file_label, "ai_config": ai_config, "result": None, "error": None}
+    _trabajos()[job_id] = job
+    blob = df_file.getvalue() if hasattr(df_file, "getvalue") else df_file.read()
+    threading.Thread(target=_correr_trabajo, name="proceso-" + job_id, daemon=True,
+                     args=(job, blob, region_map, internet_map, ai_config_efectivo)).start()
+    return job_id
 
+
+def _aplicar_resultado(result: dict, ai_config) -> None:
     st.session_state["medios_sin_mapear"] = result.get("medios_sin_mapear") or None
     st.session_state["analisis"] = result.get("analisis") or {}
     st.session_state["vista"] = result.get("vista") or []
@@ -755,6 +767,39 @@ def run_cleaning_process(df_file, file_meta=None, ai_config=None):
         st.session_state["analisis_usado"] = result["analisis"]
 
 
+def _terminar_trabajo(job_id: str) -> None:
+    """Pasa el resultado (o el aviso) del trabajo a la sesión y lo libera."""
+    job = _trabajos().pop(job_id, None)
+    st.session_state.pop("job_id", None)
+    st.session_state["procesando"] = False
+    try:
+        del st.query_params["job"]
+    except Exception:
+        pass
+    if job is None:
+        st.session_state["_error_proceso"] = (
+            "⚠️ El proceso ya no está disponible (la app se reinició mientras corría). "
+            "Vuelve a iniciarlo.")
+        return
+    if job["estado"] == "listo" and job.get("result"):
+        _aplicar_resultado(job["result"], job.get("ai_config"))
+    else:
+        st.session_state["_error_proceso"] = job.get("error") or "⚠️ El proceso no terminó."
+
+
+@st.fragment(run_every=2)
+def _vista_trabajo(job_id: str) -> None:
+    job = _trabajos().get(job_id)
+    if job is None or job["estado"] != "corriendo":
+        st.rerun()  # toda la página: pasa el resultado a la sesión
+        return
+    pct, msg = int(job.get("pct") or 0), str(job.get("msg") or "")
+    st.markdown(_render_live_html(pct, msg, _fmt_elapsed(time.time() - job["t0"]),
+                                  job.get("file_label") or "", _active_step(pct, msg)),
+                unsafe_allow_html=True)
+    st.progress(min(100, max(0, pct)), text=msg)
+
+
 # ======================================
 # Interfaz de Usuario
 # ======================================
@@ -768,6 +813,17 @@ def main():
     load_custom_css()
     if not check_password(): return
 
+    # v4.94: trabajo en segundo plano (de esta sesión o retomado por ?job=
+    # tras recargar la página). Si ya terminó, su resultado pasa a la sesión.
+    _job_activo = st.session_state.get("job_id") or st.query_params.get("job")
+    if _job_activo:
+        _j = _trabajos().get(_job_activo)
+        if _j is None or _j["estado"] != "corriendo":
+            _terminar_trabajo(_job_activo)
+            _job_activo = None
+        else:
+            st.session_state["job_id"] = _job_activo
+            st.session_state["procesando"] = True
     _procesando = bool(st.session_state.get("procesando"))
 
     # `ui` es el contenedor raíz de la vista. Durante el procesamiento queda
@@ -1663,11 +1719,19 @@ def main():
         blob = st.session_state.pop("pending_dossier")
         meta = st.session_state.pop("pending_meta", {}) or {}
         ai_cfg = st.session_state.pop("pending_ai_config", None)
+        job_id = None
         try:
-            run_cleaning_process(io.BytesIO(blob), meta, ai_config=ai_cfg)
+            job_id = run_cleaning_process(io.BytesIO(blob), meta, ai_config=ai_cfg)
         finally:
-            st.session_state["procesando"] = False
+            if job_id:
+                st.session_state["job_id"] = job_id
+                st.query_params["job"] = job_id
+            else:
+                st.session_state["procesando"] = False
         st.rerun()
+
+    if _job_activo:
+        _vista_trabajo(_job_activo)
 
     # El pie solo se muestra fuera del procesamiento.
     if not _procesando:
