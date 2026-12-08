@@ -42,6 +42,22 @@ El acceso a la interfaz de producción está resguardado mediante autenticación
 
 ## 🚀 Funcionalidades
 
+### Columnas personalizadas: solo mi lista de subtemas (v4.90)
+
+- Adición opcional en la pestaña **Columnas personalizadas**: el selector
+  **Subtemas** trae «Automáticos (como siempre)» (por defecto, sin cambios) y
+  «Solo mi lista de subtemas».
+- Con la lista activa se elige **qué columna(s) analizar** para el subtema
+  (por defecto, las de título y cuerpo) y se edita la lista de categorías
+  (precargada con 23 categorías universitarias; botón para restaurarla).
+- Formato: `• Nombre: descripción` por línea; una línea sin viñeta que termina
+  en `:` abre una sección (va a Tema_IA si se pide); «CATEGORÍA RESIDUAL» en la
+  descripción marca la categoría de respaldo.
+- El análisis normal (tono, agrupación, etc.) no cambia: al final,
+  `Subtema_IA` se reemplaza por UNA categoría de la lista
+  (`subtemas_cerrados.py`). Textos idénticos se clasifican una sola vez; una
+  respuesta inválida cae a la categoría residual. El costo se suma al total.
+
 ### Pérdidas de v4.74 restauradas y un tema por subtema con PKL (v4.89)
 
 - **Misma noticia en un grupo antes de clasificar** (Secretaría v1.47,

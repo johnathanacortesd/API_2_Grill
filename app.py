@@ -56,6 +56,7 @@ _modulos_del_proyecto_al_dia()
 
 
 from catalogo_tono_tema import CRITERIOS_TONO
+import subtemas_cerrados as subc
 from pkl_classifier import PklClassifierError, load_sklearn_estimator
 from perfil_cliente import cargar_perfil, guardar_perfil, listar_perfiles, perfil_a_resumen, slugify
 from pipeline import (process_dossier, leer_columnas_xlsx, sugerir_columna,
@@ -64,7 +65,7 @@ from pipeline import (process_dossier, leer_columnas_xlsx, sugerir_columna,
                       cargar_ids_analizados_desde_sheets, cargar_hoja_analizadas)
 
 # Versión visible de la app (se muestra en el encabezado). Actualizar en cada release.
-APP_VERSION = "v4.89"
+APP_VERSION = "v4.90"
 
 # v4.74: versión general del motor de Defensoría. No hay cliente fijo: el
 # análisis depende de la marca, los alias y los voceros que se escriban (o
@@ -1299,6 +1300,50 @@ def main():
                 excluir_analizados_c = False
                 referencias_sheets_c = False
 
+                # v4.90 — Subtemas de una lista cerrada (opcional). Con la opción
+                # por defecto ("Automáticos") todo funciona exactamente como antes.
+                _OPCIONES_SUB_C = ["Automáticos (como siempre)", "Solo mi lista de subtemas"]
+                modo_sub_c = st.radio(
+                    "Subtemas", _OPCIONES_SUB_C, index=0, horizontal=True,
+                    key="modo_subtemas_custom",
+                    help="«Solo mi lista»: Subtema_IA será siempre una de las categorías que "
+                         "escribas abajo. El tono y el resto del análisis no cambian.")
+                usar_lista_c = modo_sub_c == _OPCIONES_SUB_C[1]
+                categorias_c, columnas_sub_c = [], []
+                if usar_lista_c:
+                    if "lista_subtemas_custom" not in st.session_state:
+                        st.session_state["lista_subtemas_custom"] = subc.SUBTEMAS_POR_DEFECTO
+                    if f2 is not None and _cols_custom:
+                        _labels_sc = [lbl for lbl, _ in _cols_custom]
+                        _def_sc = [x for x in (sel_titulo, sel_cuerpo) if x in _labels_sc]
+                        columnas_sub_c = st.multiselect(
+                            "Columna(s) a analizar para el subtema", _labels_sc,
+                            default=_def_sc, key="columnas_subtema_custom",
+                            help="El modelo lee estas columnas para elegir la categoría. "
+                                 "Por defecto, las de título y cuerpo elegidas arriba.")
+                    else:
+                        st.caption("Sube el archivo para elegir qué columna(s) analizar.")
+                    _ls1, _ls2 = st.columns([4, 1])
+                    with _ls1:
+                        st.caption("Una categoría por línea: `• Nombre: descripción`. Una línea sin viñeta "
+                                   "que termina en `:` abre una sección (va a Tema_IA si la pides). "
+                                   "Escribe *CATEGORÍA RESIDUAL* en la descripción de la categoría de respaldo.")
+                    with _ls2:
+                        if st.button("Restaurar lista por defecto", key="reset_lista_subtemas_custom"):
+                            st.session_state["lista_subtemas_custom"] = subc.SUBTEMAS_POR_DEFECTO
+                            st.rerun()
+                    _txt_lista_c = st.text_area("Lista de subtemas", key="lista_subtemas_custom", height=300)
+                    categorias_c = subc.parse_lista_subtemas(_txt_lista_c)
+                    if categorias_c:
+                        _secs_c = {}
+                        for _c in categorias_c:
+                            _secs_c[_c.seccion] = _secs_c.get(_c.seccion, 0) + 1
+                        st.caption("**%d** subtemas · %s · Respaldo: **%s**" % (
+                            len(categorias_c), " · ".join("%s: %d" % kv for kv in _secs_c.items()),
+                            subc.categoria_respaldo(categorias_c)))
+                    else:
+                        st.warning("La lista de subtemas está vacía.")
+
                 with st.expander("⚙ Ajustes finos del análisis (opcional)"):
                     cca, ccb, ccc, ccd = st.columns(4)
                     with cca:
@@ -1350,6 +1395,12 @@ def main():
                         st.error("No se pudieron leer las columnas del archivo.")
                     elif sel_titulo == sel_cuerpo:
                         st.error("La columna de título y la de cuerpo deben ser diferentes.")
+                    elif usar_lista_c and not enable_ai_c:
+                        st.error("«Solo mi lista de subtemas» necesita el análisis con IA activado.")
+                    elif usar_lista_c and not categorias_c:
+                        st.error("Tu lista de subtemas está vacía.")
+                    elif usar_lista_c and not columnas_sub_c:
+                        st.error("Elige al menos una columna a analizar para el subtema.")
                     elif enable_ai_c and not (brand_c or "").strip():
                         st.error("Por favor indica la Marca o Cliente Principal para realizar el análisis enfocado.")
                     else:
@@ -1415,6 +1466,10 @@ def main():
                             hora_boletin_manana=st.session_state.get("_perfil_hora_boletin_manana") or "1:00 p.m.",
                             hora_boletin_tarde=st.session_state.get("_perfil_hora_boletin_tarde") or "6:00 p.m.",
                             taxonomia=tax_eff_c,
+                            subtemas_cerrados=(subc.categorias_a_config(categorias_c)
+                                               if usar_lista_c else None),
+                            columnas_subtema=([subc.columna_tras_renombrar(x, sel_titulo, sel_cuerpo)
+                                               for x in columnas_sub_c] if usar_lista_c else None),
                             cubos_objetivo=int(cubos_objetivo_c),
                             votos=int(votos_c),
                             tam_lote=int(tam_lote_c),

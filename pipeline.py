@@ -1318,7 +1318,8 @@ def construir_ai_config_custom(brand, alias_txt, voceros_txt, criterio,
                                hora_boletin_tarde="6:00 p.m.",
                                excluir_analizados=True,
                                cubos_objetivo=16, votos=2, tam_lote=10,
-                               workers=8, umbral_titulo=92, umbral_cuerpo=85):
+                               workers=8, umbral_titulo=92, umbral_cuerpo=85,
+                               subtemas_cerrados=None, columnas_subtema=None):
     """ai_config de la pestaña "Columnas personalizadas" (v4.27/v4.28).
 
     Misma forma que el de la pestaña estándar. Devuelve None si no hay
@@ -1330,7 +1331,7 @@ def construir_ai_config_custom(brand, alias_txt, voceros_txt, criterio,
     """
     if not (enable_ai or incluir_prominencia or tone_pkl_bytes or theme_pkl_bytes):
         return None
-    return {
+    cfg = {
         "enabled": bool(enable_ai),
         "brand": (brand or "").strip(),
         "aliases": [a.strip() for a in re.split(r"[,;]", alias_txt or "") if a.strip()],
@@ -1375,6 +1376,12 @@ def construir_ai_config_custom(brand, alias_txt, voceros_txt, criterio,
         # las columnas del análisis, en vez del esquema fijo de la estándar.
         "preservar_columnas": True,
     }
+    # v4.90: lista cerrada de subtemas (opcional). Solo se agrega si el
+    # usuario la activó: sin ella el ai_config es idéntico al de antes.
+    if enable_ai and subtemas_cerrados:
+        cfg["subtemas_cerrados"] = list(subtemas_cerrados)
+        cfg["columnas_subtema"] = [c for c in (columnas_subtema or []) if c]
+    return cfg
 
 
 # v4.82: columnas del dossier que el proceso lee por nombre. Un encabezado
@@ -2279,6 +2286,23 @@ def process_dossier(
         rows, analisis = enrich_con_enfoque_por_fila(
             rows, KEY_MAP, ai_config, ai_extra, tone_model=tone_model,
             theme_model=theme_model, progress=progress)
+        # v4.90: "Solo mi lista de subtemas" (pestaña Columnas personalizadas).
+        # El análisis de arriba no cambia; aquí solo se reemplaza Subtema_IA
+        # por una categoría de la lista del usuario.
+        if ai_config.get("subtemas_cerrados") and columnas_ia_de(ai_config) != "tono":
+            from subtemas_cerrados import aplicar_subtemas_cerrados
+            from analyzer_tono_tema import _costo_aprox_usd
+            emit_progress(progress, 94, "Asignando subtemas de tu lista…")
+            _uso_sc: dict = {}
+            _t_sc = time.time()
+            _res_sc = aplicar_subtemas_cerrados(rows, ai_config, progress=progress, uso=_uso_sc)
+            _costo_sc = _costo_aprox_usd(ai_config.get("model"), _uso_sc)[0]
+            analisis = dict(analisis or {})
+            analisis["subtemas_cerrados"] = dict(_res_sc, costo_usd=_costo_sc)
+            analisis["costo_aprox_usd"] = round(float(analisis.get("costo_aprox_usd") or 0) + _costo_sc, 4)
+            _tiempos_sc = dict(analisis.get("tiempos") or {})
+            _tiempos_sc["Subtemas de tu lista"] = round(time.time() - _t_sc, 2)
+            analisis["tiempos"] = _tiempos_sc
     elif has_pkl:
         emit_progress(progress, 70, "Preparando textos para clasificadores PKL…")
         rows = fill_classification_context(
