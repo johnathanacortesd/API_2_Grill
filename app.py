@@ -68,7 +68,7 @@ from pipeline import (process_dossier, leer_columnas_xlsx, sugerir_columna,
                       cargar_ids_analizados_desde_sheets, cargar_hoja_analizadas)
 
 # Versión visible de la app (se muestra en el encabezado). Actualizar en cada release.
-APP_VERSION = "v4.91"
+APP_VERSION = "v4.92"
 
 # v4.74: versión general del motor de Defensoría. No hay cliente fijo: el
 # análisis depende de la marca, los alias y los voceros que se escriban (o
@@ -695,6 +695,7 @@ def run_cleaning_process(df_file, file_meta=None, ai_config=None):
                             label="No se pudo leer la hoja de notas ya analizadas",
                             state="error")
                         st.error(f"⚠️ {exc}")
+                        st.session_state["_error_proceso"] = f"⚠️ {exc}"
                         return
                     st.warning(f"⚠️ No se tomaron los subtemas de la hoja: {exc}")
                     ids_analizados, referencias = None, []
@@ -724,6 +725,7 @@ def run_cleaning_process(df_file, file_meta=None, ai_config=None):
             # interrupción: el archivo supera el máximo de filas permitido.
             status_widget.update(label="Límite de seguridad de filas superado", state="error")
             st.error(f"⚠️ {exc}")
+            st.session_state["_error_proceso"] = f"⚠️ {exc}"
             return
         except Exception as exc:
             logger.exception("Fallo en el proceso de limpieza")
@@ -800,7 +802,19 @@ def main():
                     refresh_config_cache()
                     st.success("Config recargada")
 
-            tab_std, tab_custom = st.tabs(["📋 Dossier estándar", "🗂 Columnas personalizadas"])
+            # v4.92: si el proceso se detuvo con un aviso (p. ej. límite de
+            # filas), el mensaje se muestra aquí: antes lo borraba el rerun y
+            # la vista volvía a la pestaña estándar sin explicación.
+            _err_proc = st.session_state.pop("_error_proceso", None)
+            if _err_proc:
+                st.error(_err_proc)
+            # v4.92: al volver al formulario se abre la pestaña desde la que
+            # se inició el proceso (antes siempre volvía a "Dossier estándar").
+            _TABS_PRINCIPALES = ["📋 Dossier estándar", "🗂 Columnas personalizadas"]
+            tab_std, tab_custom = st.tabs(
+                _TABS_PRINCIPALES,
+                default=_TABS_PRINCIPALES[1] if st.session_state.get("_tab_origen") == "custom"
+                else _TABS_PRINCIPALES[0])
             with tab_std:
                 # --- Perfil de cliente (multicliente): precarga marca, alias, voceros,
                 #     criterio de tono y lista de Temas guardados para cada cliente. ---
@@ -1202,6 +1216,7 @@ def main():
                             if not enable_ai and (tone_bytes or theme_bytes):
                                 st.warning("⚠️ IA desactivada: la columna Subtema_IA no se genera "
                                            "(los PKL solo cubren tono y/o tema).")
+                            st.session_state["_tab_origen"] = "std"
                             st.session_state["procesando"] = True
                             st.session_state["processing_complete"] = False
                             st.rerun()
@@ -1494,6 +1509,7 @@ def main():
                         if not enable_ai_c and (tone_bytes_c or theme_bytes_c):
                             st.warning("⚠️ IA desactivada: la columna Subtema_IA no se genera "
                                        "(los PKL solo cubren tono y/o tema).")
+                        st.session_state["_tab_origen"] = "custom"
                         st.session_state["procesando"] = True
                         st.session_state["processing_complete"] = False
                         st.rerun()

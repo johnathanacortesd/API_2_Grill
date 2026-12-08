@@ -42,6 +42,14 @@ El acceso a la interfaz de producción está resguardado mediante autenticación
 
 ## 🚀 Funcionalidades
 
+### Volver a la pestaña correcta y conservar el aviso (v4.92)
+
+- Si el proceso se detiene con un aviso (por ejemplo, más de 1.000 filas), el
+  mensaje ahora queda visible arriba del formulario; antes lo borraba la
+  recarga y la vista volvía a «Dossier estándar» sin explicación.
+- Al volver al formulario se abre la pestaña desde la que se inició el
+  proceso (estándar o Columnas personalizadas).
+
 ### Columnas personalizadas: archivos sin título (v4.91)
 
 - En **Columna de título** hay una opción nueva al final de la lista:
