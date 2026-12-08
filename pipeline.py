@@ -1253,7 +1253,7 @@ def sugerir_columna(etiquetas: List[str], candidatos) -> Optional[str]:
     return None
 
 
-def renombrar_columnas_xlsx(file_bytes: bytes, etiqueta_titulo: str,
+def renombrar_columnas_xlsx(file_bytes: bytes, etiqueta_titulo: Optional[str],
                             etiqueta_cuerpo: str) -> bytes:
     """Copia del xlsx con los encabezados elegidos renombrados a 'Título' y
     'Resumen - Aclaracion'. El resto del libro queda intacto.
@@ -1261,12 +1261,18 @@ def renombrar_columnas_xlsx(file_bytes: bytes, etiqueta_titulo: str,
     Si otra columna ya se llamaba así, se aparta con el sufijo "(original)"
     para no crear duplicados. Lanza ValueError si las etiquetas no existen o
     si ambas apuntan a la misma columna.
+
+    v4.91: etiqueta_titulo=None ("Sin título"): solo se renombra el cuerpo;
+    una columna que ya se llamara 'Título' se aparta igual, para que no se
+    use como título (el pipeline pone el título vacío con sin_titulo).
     """
     cols = leer_columnas_xlsx(file_bytes)
     por_etiqueta = {lbl: idx for lbl, idx in cols}
-    if etiqueta_titulo not in por_etiqueta or etiqueta_cuerpo not in por_etiqueta:
+    if (etiqueta_titulo is not None and etiqueta_titulo not in por_etiqueta) \
+            or etiqueta_cuerpo not in por_etiqueta:
         raise ValueError("No se encontraron las columnas elegidas en el archivo.")
-    idx_t, idx_c = por_etiqueta[etiqueta_titulo], por_etiqueta[etiqueta_cuerpo]
+    idx_t = por_etiqueta[etiqueta_titulo] if etiqueta_titulo is not None else None
+    idx_c = por_etiqueta[etiqueta_cuerpo]
     if idx_t == idx_c:
         raise ValueError("La columna de título y la de cuerpo deben ser diferentes.")
     wb = load_workbook(io.BytesIO(file_bytes))
@@ -1290,7 +1296,13 @@ def renombrar_columnas_xlsx(file_bytes: bytes, etiqueta_titulo: str,
                 celda.value = "Resumen - Aclaracion (original)"
             elif v in _APARTAR_CUERPO:
                 celda.value = v + " (original)"
-        ws.cell(row=1, column=idx_t).value = "Título"
+        if idx_t is not None:
+            ws.cell(row=1, column=idx_t).value = "Título"
+        else:
+            # Sin título: tampoco se usa una columna "Titulo" (sin tilde).
+            for celda in ws[1]:
+                if celda.column != idx_c and str(celda.value or "").strip() == "Titulo":
+                    celda.value = "Titulo (original)"
         ws.cell(row=1, column=idx_c).value = "Resumen - Aclaracion"
         bio = io.BytesIO()
         wb.save(bio)
@@ -1319,7 +1331,8 @@ def construir_ai_config_custom(brand, alias_txt, voceros_txt, criterio,
                                excluir_analizados=True,
                                cubos_objetivo=16, votos=2, tam_lote=10,
                                workers=8, umbral_titulo=92, umbral_cuerpo=85,
-                               subtemas_cerrados=None, columnas_subtema=None):
+                               subtemas_cerrados=None, columnas_subtema=None,
+                               sin_titulo=False):
     """ai_config de la pestaña "Columnas personalizadas" (v4.27/v4.28).
 
     Misma forma que el de la pestaña estándar. Devuelve None si no hay
@@ -1378,6 +1391,9 @@ def construir_ai_config_custom(brand, alias_txt, voceros_txt, criterio,
     }
     # v4.90: lista cerrada de subtemas (opcional). Solo se agrega si el
     # usuario la activó: sin ella el ai_config es idéntico al de antes.
+    # v4.91: "Sin título" — el archivo solo trae cuerpo/resumen.
+    if sin_titulo:
+        cfg["sin_titulo"] = True
     if enable_ai and subtemas_cerrados:
         cfg["subtemas_cerrados"] = list(subtemas_cerrados)
         cfg["columnas_subtema"] = [c for c in (columnas_subtema or []) if c]
@@ -2245,6 +2261,11 @@ def process_dossier(
     # normalizar, que puede agregar columnas como "Tipo de Medio"). Solo se
     # usa en la pestaña "Columnas personalizadas" (preservar_columnas=True).
     columnas_entrada = [c for c in list(df_normalized.columns) if c]
+    # v4.91: "Sin título" (pestaña Columnas personalizadas): el análisis usa
+    # solo el cuerpo. El título queda vacío (no "None"/"nan") y, como se agrega
+    # después de leer columnas_entrada, no aparece como columna nueva.
+    if (ai_config or {}).get("sin_titulo"):
+        df_normalized["Título"] = ""
     df_normalized = normalize_dossier_dataframe(df_normalized, region_map, internet_map, progress=progress)
 
     medios_sin_region = []

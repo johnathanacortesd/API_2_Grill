@@ -246,14 +246,16 @@ _APARTADAS = {"Título", "Resumen - Aclaracion", "CuerpoEs", "Cuerpo", "Texto",
               "Texto completo", "Resumen", "resumen corto"}
 
 
-def columna_tras_renombrar(etiqueta: str, sel_titulo: str, sel_cuerpo: str) -> str:
+def columna_tras_renombrar(etiqueta: str, sel_titulo: Optional[str], sel_cuerpo: str) -> str:
     """Nombre que tendrá la columna elegida después de renombrar_columnas_xlsx."""
     if etiqueta == sel_titulo:
         return "Título"
     if etiqueta == sel_cuerpo:
         return "Resumen - Aclaracion"
     base = str(etiqueta or "").strip()
-    return base + " (original)" if base in _APARTADAS else base
+    if base in _APARTADAS or (sel_titulo is None and base == "Titulo"):
+        return base + " (original)"
+    return base
 
 
 def categorias_a_config(categorias: Sequence[Categoria]) -> List[dict]:

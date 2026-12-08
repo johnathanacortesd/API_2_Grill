@@ -149,3 +149,47 @@ class E2ETest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SinTituloTest(unittest.TestCase):
+    """v4.91: archivos que solo traen resumen."""
+
+    def _blob(self):
+        wb = Workbook()
+        ws = wb.active
+        ws.append(["ID", "Titulo", "RESUMEN", "Medio"])
+        ws.append(["1", "no usar", "La Universidad Nacional abrió un doctorado en IA.", "El Tiempo"])
+        ws.append(["2", "no usar", "El Congreso debatió la reforma a la Ley 30.", "Semana"])
+        bio = io.BytesIO()
+        wb.save(bio)
+        return bio.getvalue()
+
+    def test_renombrar_sin_titulo(self):
+        out = pipeline.renombrar_columnas_xlsx(self._blob(), None, "RESUMEN")
+        head = [c.value for c in load_workbook(io.BytesIO(out)).active[1]]
+        self.assertEqual(head, ["ID", "Titulo (original)", "Resumen - Aclaracion", "Medio"])
+        self.assertEqual(subc.columna_tras_renombrar("Titulo", None, "RESUMEN"), "Titulo (original)")
+        self.assertEqual(subc.columna_tras_renombrar("RESUMEN", None, "RESUMEN"), "Resumen - Aclaracion")
+
+    def test_con_titulo_no_cambia(self):
+        out = pipeline.renombrar_columnas_xlsx(self._blob(), "Titulo", "RESUMEN")
+        head = [c.value for c in load_workbook(io.BytesIO(out)).active[1]]
+        self.assertEqual(head, ["ID", "Título", "Resumen - Aclaracion", "Medio"])
+        self.assertNotIn("sin_titulo", _cfg())
+
+    def test_e2e_sin_titulo(self):
+        vistos = []
+
+        def _enrich(rows, km, ai_config, ai_extra, **k):
+            for r in rows:
+                vistos.append(r.get("Título"))
+                r["Tono_IA"], r["Subtema_IA"] = "Neutro", "S"
+            return rows, {}
+
+        blob = pipeline.renombrar_columnas_xlsx(self._blob(), None, "RESUMEN")
+        with patch.object(pipeline, "enrich_con_enfoque_por_fila", side_effect=_enrich):
+            res = pipeline.process_dossier(io.BytesIO(blob), {}, {}, ai_config=_cfg(sin_titulo=True))
+        self.assertEqual(vistos, ["", ""])  # vacío, nunca "None"/"nan"/"no usar"
+        head = [c.value for c in load_workbook(io.BytesIO(res["output_data"])).active[1]]
+        self.assertNotIn("Título", head)  # no aparece una columna nueva
+        self.assertIn("Titulo (original)", head)

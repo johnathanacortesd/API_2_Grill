@@ -57,6 +57,9 @@ _modulos_del_proyecto_al_dia()
 
 from catalogo_tono_tema import CRITERIOS_TONO
 import subtemas_cerrados as subc
+
+# v4.91: opción del selector de título para archivos que solo traen resumen.
+SIN_TITULO_OPCION = "— Sin título (solo resumen/cuerpo) —"
 from pkl_classifier import PklClassifierError, load_sklearn_estimator
 from perfil_cliente import cargar_perfil, guardar_perfil, listar_perfiles, perfil_a_resumen, slugify
 from pipeline import (process_dossier, leer_columnas_xlsx, sugerir_columna,
@@ -65,7 +68,7 @@ from pipeline import (process_dossier, leer_columnas_xlsx, sugerir_columna,
                       cargar_ids_analizados_desde_sheets, cargar_hoja_analizadas)
 
 # Versión visible de la app (se muestra en el encabezado). Actualizar en cada release.
-APP_VERSION = "v4.90"
+APP_VERSION = "v4.91"
 
 # v4.74: versión general del motor de Defensoría. No hay cliente fijo: el
 # análisis depende de la marca, los alias y los voceros que se escriban (o
@@ -1228,11 +1231,16 @@ def main():
                                                            "cuerpo", "body", "texto", "contenido"))
                         c_ct, c_cc = st.columns(2)
                         with c_ct:
+                            # v4.91: la opción "Sin título" va al final para no
+                            # cambiar la columna sugerida por defecto.
                             sel_titulo = st.selectbox(
-                                "Columna de título", _labels,
+                                "Columna de título", _labels + [SIN_TITULO_OPCION],
                                 index=_labels.index(_sug_t) if _sug_t in _labels else 0,
                                 key="custom_col_titulo",
-                                help="Esta columna se usará como «Título» en el análisis de tono, tema y subtema.")
+                                help="Esta columna se usará como «Título» en el análisis de tono, tema y subtema. "
+                                     "Si tu archivo solo trae resumen, elige «%s»." % SIN_TITULO_OPCION)
+                            if sel_titulo == SIN_TITULO_OPCION:
+                                sel_titulo = None
                         with c_cc:
                             sel_cuerpo = st.selectbox(
                                 "Columna de cuerpo (CuerpoEs)", _labels,
@@ -1315,7 +1323,7 @@ def main():
                         st.session_state["lista_subtemas_custom"] = subc.SUBTEMAS_POR_DEFECTO
                     if f2 is not None and _cols_custom:
                         _labels_sc = [lbl for lbl, _ in _cols_custom]
-                        _def_sc = [x for x in (sel_titulo, sel_cuerpo) if x in _labels_sc]
+                        _def_sc = [x for x in (sel_titulo, sel_cuerpo) if x and x in _labels_sc]
                         columnas_sub_c = st.multiselect(
                             "Columna(s) a analizar para el subtema", _labels_sc,
                             default=_def_sc, key="columnas_subtema_custom",
@@ -1470,6 +1478,7 @@ def main():
                                                if usar_lista_c else None),
                             columnas_subtema=([subc.columna_tras_renombrar(x, sel_titulo, sel_cuerpo)
                                                for x in columnas_sub_c] if usar_lista_c else None),
+                            sin_titulo=sel_titulo is None,
                             cubos_objetivo=int(cubos_objetivo_c),
                             votos=int(votos_c),
                             tam_lote=int(tam_lote_c),

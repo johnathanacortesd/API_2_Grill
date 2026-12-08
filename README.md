@@ -42,6 +42,15 @@ El acceso a la interfaz de producción está resguardado mediante autenticación
 
 ## 🚀 Funcionalidades
 
+### Columnas personalizadas: archivos sin título (v4.91)
+
+- En **Columna de título** hay una opción nueva al final de la lista:
+  «— Sin título (solo resumen/cuerpo) —». El análisis usa solo la columna de
+  cuerpo; el título queda vacío internamente y no se agrega ninguna columna
+  al resultado. Una columna «Título»/«Titulo» que traiga el archivo se
+  conserva como «(original)» pero no se usa. La sugerencia por defecto del
+  selector no cambia.
+
 ### Columnas personalizadas: solo mi lista de subtemas (v4.90)
 
 - Adición opcional en la pestaña **Columnas personalizadas**: el selector
