@@ -331,7 +331,7 @@ HYPERLINK_TAIL_BYTES = 4 * 1024 * 1024
 # v4.45 — Capa de seguridad: máximo de filas leídas por dossier. Evita
 # llamadas masivas a la API si se sube un XLSX demasiado grande; el usuario
 # debe dividir el archivo en partes de hasta este número de filas.
-MAX_FILAS_POR_DOSSIER = 1000
+MAX_FILAS_POR_DOSSIER = 10000  # v4.93: antes 1000; >800 filas se procesa por lotes
 
 
 
@@ -2304,9 +2304,23 @@ def process_dossier(
         # v4.74: el tono de cada fila se mide hacia la marca de su
         # «Menciones - Empresa» / «Empresa rel.» (el cliente, si es él o
         # viene vacía).
-        rows, analisis = enrich_con_enfoque_por_fila(
-            rows, KEY_MAP, ai_config, ai_extra, tone_model=tone_model,
-            theme_model=theme_model, progress=progress)
+        from lotes_dossier import TAM_LOTE_FILAS, enrich_por_lotes
+        if len(rows) > TAM_LOTE_FILAS:
+            # v4.93: dossier grande -> por lotes ordenados, sin partir
+            # noticias y con tono/subtema/tema coherentes entre lotes.
+            rows, analisis = enrich_por_lotes(
+                rows, KEY_MAP, ai_config, ai_extra,
+                correr_lote=lambda sub, extra, prog: enrich_con_enfoque_por_fila(
+                    sub, KEY_MAP, ai_config, extra, tone_model=tone_model,
+                    theme_model=theme_model, progress=prog),
+                progress=progress, col_marca=COL_MARCA_ANALIZADA)
+            if ai_extra.get("incluir_tema"):
+                from analyzer_tono_tema import un_tema_por_subtema_filas
+                un_tema_por_subtema_filas(rows)
+        else:
+            rows, analisis = enrich_con_enfoque_por_fila(
+                rows, KEY_MAP, ai_config, ai_extra, tone_model=tone_model,
+                theme_model=theme_model, progress=progress)
         # v4.90: "Solo mi lista de subtemas" (pestaña Columnas personalizadas).
         # El análisis de arriba no cambia; aquí solo se reemplaza Subtema_IA
         # por una categoría de la lista del usuario.

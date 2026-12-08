@@ -68,7 +68,7 @@ from pipeline import (process_dossier, leer_columnas_xlsx, sugerir_columna,
                       cargar_ids_analizados_desde_sheets, cargar_hoja_analizadas)
 
 # Versión visible de la app (se muestra en el encabezado). Actualizar en cada release.
-APP_VERSION = "v4.92"
+APP_VERSION = "v4.93"
 
 # v4.74: versión general del motor de Defensoría. No hay cliente fijo: el
 # análisis depende de la marca, los alias y los voceros que se escriban (o
@@ -544,7 +544,7 @@ def _render_live_html(pct, msg, elapsed, file_label, active_key):
       </div>
       <div class="step-list">{''.join(steps_html)}</div>
       {_render_pasos_ia(msg, pct) if active_key == "ai" else ""}
-      <div class="live-hint">Límite de seguridad: máximo 1.000 filas por archivo. La deduplicación previa agrupa las notas idénticas antes del análisis.</div>
+      <div class="live-hint">Límite de seguridad: máximo 10.000 filas por archivo; desde 800 filas el análisis va por lotes ordenados y las noticias iguales o similares conservan el mismo tono, subtema y tema.</div>
       <div class="live-detail">{safe_msg}</div>
     </div>
     """

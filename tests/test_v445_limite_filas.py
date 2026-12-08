@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
-"""v4.45: límite de seguridad de 1.000 filas leídas por dossier.
+"""v4.45: límite de seguridad de filas leídas por dossier.
+
+v4.93 (pedido del usuario): el límite sube de 1.000 a 10.000 filas; por
+encima de 800 filas el análisis se hace por lotes (lotes_dossier.py).
 
 Pedido del usuario (2026-10-21): capa de seguridad en Grill-API / API_2_Grill
 para que solo se puedan revisar hasta 1.000 filas (noticias) por corrida.
@@ -51,25 +54,25 @@ def _dossier_bytes(n_filas):
 
 
 class LimiteFilasTests(unittest.TestCase):
-    def test_constante_es_1000(self):
-        self.assertEqual(MAX_FILAS_POR_DOSSIER, 1000)
+    def test_constante_es_10000(self):
+        self.assertEqual(MAX_FILAS_POR_DOSSIER, 10000)
 
     def test_fmt_miles_con_punto(self):
         self.assertEqual(_fmt_miles(1000), "1.000")
         self.assertEqual(_fmt_miles(1001), "1.001")
         self.assertEqual(_fmt_miles(53540), "53.540")
 
-    def test_1001_filas_lanza_error_con_mensaje(self):
+    def test_10001_filas_lanza_error_con_mensaje(self):
         with self.assertRaises(LimiteFilasError) as ctx:
-            process_dossier(_dossier_bytes(1001), {}, {})
+            process_dossier(_dossier_bytes(10001), {}, {})
         msg = str(ctx.exception)
-        self.assertIn("1.001", msg)
-        self.assertIn("1.000", msg)
+        self.assertIn("10.001", msg)
+        self.assertIn("10.000", msg)
         self.assertIn("Divide el XLSX", msg)
 
-    def test_1000_filas_exactas_procesa(self):
-        res = process_dossier(_dossier_bytes(1000), {}, {})
-        self.assertEqual(res["total_rows"], 1000)
+    def test_mas_de_1000_filas_procesa(self):
+        res = process_dossier(_dossier_bytes(1500), {}, {})
+        self.assertEqual(res["total_rows"], 1500)
         self.assertTrue(res["output_data"])
 
 

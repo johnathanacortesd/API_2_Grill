@@ -42,6 +42,21 @@ El acceso a la interfaz de producción está resguardado mediante autenticación
 
 ## 🚀 Funcionalidades
 
+### Dossieres grandes por lotes (v4.93)
+
+- El límite por archivo sube de 1.000 a **10.000 filas**.
+- Desde 800 filas el análisis va **por lotes ordenados** (`lotes_dossier.py`):
+  primero se arman las noticias sobre todo el archivo (mismo titular, mismo
+  comienzo del resumen, duplicadas con su original, menciones de la misma
+  nota) y una noticia nunca se parte entre lotes.
+- Cada lote recibe como candidatos los temas ya creados, y las noticias
+  iguales o casi iguales a una de un lote anterior toman su mismo Tono_IA,
+  Subtema_IA y Tema_IA (hacia la misma marca). Al final, el mismo subtema
+  lleva el mismo tema en todo el archivo.
+- El costo del motor crece con el cuadrado de las filas; por lotes crece en
+  línea: 2.500 filas pasan de ~190 s a ~60 s de proceso local (sin contar la
+  espera de la API). Con 800 filas o menos nada cambia.
+
 ### Volver a la pestaña correcta y conservar el aviso (v4.92)
 
 - Si el proceso se detiene con un aviso (por ejemplo, más de 1.000 filas), el
