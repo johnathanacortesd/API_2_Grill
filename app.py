@@ -144,13 +144,12 @@ AYUDA_VOCEROS = (
 # Ajustes generales (los de Defensoría sin lo propio de ese cliente).
 GUIA_SUBTEMA_GENERAL = (
     "El sub-tema indica de qué habla ESA nota, con precisión: el asunto o hecho concreto en "
-    "2 a 5 palabras (p. ej. 'Informe sobre líderes sociales asesinados', 'Crisis humanitaria "
-    "en el Catatumbo', 'Cierre de vía en la calle 13'). Nunca la entidad o la persona como "
+    "3 a 7 palabras (p. ej. 'Apertura de clínica en Cartagena', 'Sanción por publicidad "
+    "engañosa', 'Cierre de vía en la calle 13'). Nunca la entidad o la persona como "
     "tema: no el nombre del cliente, 'Gestión de <cliente>' ni 'Declaraciones de <vocero>'; "
     "si el cliente o su vocero solo opinan sobre un asunto, el sub-tema es ese asunto. NO "
-    "fuerces una nota a un sub-tema que no es el suyo. Solo las notas iguales o muy parecidas "
-    "(mismo titular, mismo texto o el mismo hecho contado casi igual) comparten exactamente "
-    "el mismo sub-tema; las demás conservan el suyo."
+    "fuerces una nota a un sub-tema que no es el suyo."  # la regla de agrupación por hecho
+    # (REGLA_HECHOS de precision_marca) la añade el motor a la guía de cualquier cliente.
 )
 
 # v4.51: sello del analizador que realmente corre en el contenedor. Se lee
@@ -470,10 +469,10 @@ def _active_step(pct: int, msg: str) -> str:
 # motor dice «Paso N de 5»).
 PASOS_IA = [
     "Contexto de la marca (dónde aparece el cliente en cada nota)",
-    "Agrupación: solo notas iguales o muy parecidas van juntas",
+    "Agrupación: las notas iguales o muy parecidas se leen una sola vez",
     "Claude Haiku decide tono y subtema de cada noticia",
     "Revisión: evaluador de agrupación y auditor de tono",
-    "Repaso final: misma noticia = mismo subtema y tono",
+    "Repaso final: mismo hecho = mismo subtema; el tono, según la marca en cada nota",
 ]
 
 

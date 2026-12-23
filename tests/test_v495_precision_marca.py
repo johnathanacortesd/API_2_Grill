@@ -147,3 +147,86 @@ def test_perfiles_validos_y_con_los_campos_nuevos():
     assert {r['subtema'] for r in s['rotulos_fijos']} == {'Entorno Gustavo Petro', 'Aspirantes Alcaldía'}
     p = perfil_cliente.precision_de(s)
     assert set(p) == set(perfil_cliente.CAMPOS_PRECISION) and p['tono_por_lectura'] is True
+
+
+# ─── vale para cualquier cliente, no solo Defensoría y Secretaría ──────────
+
+@pytest.mark.parametrize('modo', ['perfecto', 'redacciones', 'excede'])
+def test_otros_clientes_y_sin_perfil(modo):
+    import banco_clientes
+    r = banco_clientes.medir(modo, clientes=banco_clientes.clientes())
+    assert r['tono_ok'] == r['notas'] == 19
+    # `excede` propone además rótulos inválidos («ia»): un hecho cuyos rótulos
+    # tampoco pasan la validación queda sin unir. Lo que no puede haber es fusiones.
+    assert r['fusiones'] == 0 and r['hechos'] == 6
+    assert r['hechos_unidos'] >= (5 if modo == 'excede' else 6)
+
+
+def test_un_grupo_mal_mezclado_se_divide():
+    gs = [_g(1, 'Trescientos empleos en Nariño', 'Andina abrió una planta de quesos en Pasto con empleos.'),
+          _g(2, 'Boyacá estrena industria', 'Andina abrió una planta de quesos en Duitama con empleos.'),
+          _g(3, 'Campesinos venden más leche', 'La planta de quesos de Andina en Pasto compra leche y da empleos.')]
+    e = {1: {'sub_tema': 'Planta de quesos en Pasto'}, 2: {'sub_tema': 'Fábrica de quesos en Duitama'},
+         3: {'sub_tema': 'Compra de leche en Pasto'}}
+    r = pm.consolidar_hechos({'brand': 'Andina', 'aliases': [], 'voceros': []}, gs, e,
+                             _resp([2, 1, 3], 'Planta de quesos en Pasto'))
+    assert set(r) == {1, 3} and e[2]['sub_tema'] == 'Fábrica de quesos en Duitama'
+
+
+def test_la_regla_de_hechos_llega_con_cualquier_guia(monkeypatch):
+    import analyzer_tono_tema as az
+    import app
+    vistas = []
+
+    def etiquetar(cfg, gs, *_a, **_k):
+        vistas.append(cfg['guia_subtema'])
+        return {g['grupo']: {'sub_tema': 'Apertura de clínica en Cartagena', 'tono': 'Neutro'} for g in gs}, {}, {}
+    monkeypatch.setattr(az, '_etiquetar_con_haiku', etiquetar)
+    km = {'titulo': 'Título', 'resumen': 'Resumen - Aclaracion', 'idnoticia': 'ID Noticia'}
+    for guia in (app.GUIA_SUBTEMA_GENERAL, 'Usa siempre el nombre de la sede.'):
+        rows = [{'ID Noticia': '1', 'Título': 'Abre clínica', 'Resumen - Aclaracion': 'La Marca abrió una clínica.'}]
+        az.enrich_rows_with_ai(rows, km, 'Marca', [], '', extra={
+            'motor': 'haiku', 'memoria': False, 'agrupacion_estricta': True, 'guia_subtema': guia})
+        assert pm.REGLA_HECHOS in vistas[-1] and guia in vistas[-1]
+    # Nada propio de un cliente en lo que comparten todos.
+    for t in (pm.REGLA_HECHOS, pm.PROMPT_HECHOS, app.GUIA_SUBTEMA_GENERAL):
+        assert not any(x in t for x in ('Defensoría', 'Alcaldía', 'lerta temprana'))
+    for c in ('fenavi', 'fundacion_santa_fe', 'universidad_simon_bolivar'):
+        assert not perfil_cliente.cargar_perfil(c).get('subtemas_fijos')
+
+
+def test_un_hecho_en_dos_lotes_termina_con_un_subtema(monkeypatch):
+    import lotes_dossier as ld
+    import motor_haiku as mh
+    datos = [
+        ('Invima ordena sacar producto', 'Invima ordenó retirar leche en polvo de Andina por salmonela.',
+         'Alerta sanitaria por leche en polvo', 'Negativo'),
+        ('Trescientos empleos llegan', 'Andina abrió una planta de quesos en Pasto con trescientos empleos.',
+         'Planta de quesos en Pasto', 'Positivo'),
+        ('Empresa devolverá el dinero', 'Andina devolverá el dinero de la leche en polvo con salmonela.',
+         'Devolución de dinero por leche en polvo', 'Positivo'),
+        ('Boyacá estrena industria', 'Andina abrió una planta de quesos en Duitama para campesinos.',
+         'Planta de quesos en Duitama', 'Positivo')]
+    rows = [{'ID Noticia': str(i), 'Título': t, 'Resumen - Aclaracion': x, 'original_index': i}
+            for i, (t, x, _s, _t) in enumerate(datos)]
+
+    def correr(sub, _extra, _prog):
+        for r in sub:
+            r['Subtema_IA'], r['Tono_IA'] = datos[int(r['ID Noticia'])][2:]
+        return sub, {'para_revisar': [{'id': r['ID Noticia'], 'subtema': r['Subtema_IA']} for r in sub]}
+
+    def consulta(_s, u):          # junta bien la leche y mal las dos plantas
+        import re
+        ids = {t: int(i) for i, t in re.findall(r'id=(\d+) \|.*?TITULAR: (.*?) \| CONTEXTO', u)}
+        a, b = ([ids[datos[i][0]] for i in p] for p in ((0, 2), (1, 3)))
+        return json.dumps({'hechos': [{'ids': a, 'sub_tema': 'Retiro de lote de leche en polvo'},
+                                      {'ids': b, 'sub_tema': 'Apertura de planta de quesos'}]})
+    monkeypatch.setattr(mh, 'consulta_simple', consulta)
+    km = {'titulo': 'Título', 'resumen': 'Resumen - Aclaracion', 'idnoticia': 'ID Noticia'}
+    out, an = ld.enrich_por_lotes(rows, km, {'brand': 'Andina', 'motor': 'haiku'}, {}, correr, tam=2)
+    assert [r['Subtema_IA'] for r in out] == [
+        'Retiro de lote de leche en polvo', 'Planta de quesos en Pasto',
+        'Retiro de lote de leche en polvo', 'Planta de quesos en Duitama']
+    assert [r['Tono_IA'] for r in out] == [d[3] for d in datos]
+    assert an['lotes']['hechos_unidos_entre_lotes'] == 1
+    assert {x['id']: x['subtema'] for x in an['para_revisar']}['0'] == 'Retiro de lote de leche en polvo'

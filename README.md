@@ -64,14 +64,20 @@ de la Secretaría General (`precision_marca.py`):
 - **Perfil del cliente:** `subtemas_fijos` admite `"modo": "emite"` (la frase
   cuenta solo si la marca la emite), y hay campos nuevos: `rotulos_fijos`,
   `terminos_relacionados`, `ejemplos`, `tono_por_lectura`, `consolidar_hechos` y
-  `detectar_foto_relacionado`. El subtema fijo de Defensoría pasa de «Alertas
+  `detectar_foto_relacionado`. En el perfil de Defensoría, el subtema fijo pasa de «Alertas
   Defensoría del Pueblo» a «Alerta temprana».
 - `python tools/banco_skills.py --detalle` mide el código con 35 casos basados
   en los ejemplos de esas revisiones. El modelo es simulado y siempre acierta:
   mide lo que el código conserva, no la calidad del modelo.
-- Límites: en dossieres por lotes (más de 800 filas) la consolidación por hecho
-  corre dentro de cada lote; y dos notas casi idénticas forman un solo grupo
-  antes de clasificar, así que comparten tono.
+- **Vale para todo cliente**, con o sin perfil: la regla de agrupación por
+  hecho (`REGLA_HECHOS`) se añade a cualquier guía de subtemas. Lo propio de un
+  cliente («Alerta temprana», «Entorno Gustavo Petro») vive solo en su perfil.
+  `python tools/banco_clientes.py` lo mide con un gremio, una clínica, una
+  universidad y una empresa sin perfil.
+- **Dossieres por lotes** (más de 800 filas): al final se unen los hechos que
+  quedaron en lotes distintos (`unir_hechos_entre_lotes`), sin tocar el tono.
+- Límite: dos notas casi idénticas forman un solo grupo antes de clasificar,
+  así que comparten tono.
 
 ### Proceso en segundo plano: la app ya no queda en blanco (v4.94)
 

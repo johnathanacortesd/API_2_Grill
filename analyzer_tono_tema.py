@@ -45,6 +45,7 @@ import requests
 
 from coherencia_texto import expandir_voceros, matriz_similitud, texto_noticia, tokens_marca
 from precision_marca import (  # v4.95 (importa este módulo de forma perezosa)
+    REGLA_HECHOS,
     TOPE_CONTEXTO_MODELO, aplicar_tipo_mencion, bloques_mismo_pasaje, consolidar_hechos, contexto_para_modelo,
     grupos_con_rotulo_fijo, guia_rotulos, motivo_alarma, regla_fija_aplica, restituir_rotulos,
     rotulo_valido, sugerencias_tono)
@@ -9894,7 +9895,8 @@ def enrich_rows_with_ai(
              'EJEMPLOS YA REVISADOS DE ESTE CLIENTE (fragmento -> tono / subtema: motivo). Compara cada '
              'nota con el más parecido:'] + ['- %s' % x for x in extra['ejemplos']])
     cfg['guia_subtema'] = '\n'.join(
-        x for x in (cfg['guia_subtema'], guia_rotulos(cfg['rotulos_fijos'])) if x)
+        x for x in (cfg['guia_subtema'], cfg['guia_subtema'] and REGLA_HECHOS,
+                    guia_rotulos(cfg['rotulos_fijos'])) if x)
     # Marca + alias + entidades que cuentan como la marca (adscritas).
     alias_ctx = list(aliases or []) + cfg['relacionados']
     terminos_marca = [brand] + alias_ctx + cfg['voceros']

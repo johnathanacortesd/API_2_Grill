@@ -263,19 +263,29 @@ def bloques_mismo_pasaje(rows: Sequence[dict], filas: Sequence[int], mapa: Dict[
 
 # ─── un hecho = un subtema ────────────────────────────────────────────────
 
+# Vale para cualquier cliente: el motor la añade a su guía de subtemas.
+REGLA_HECHOS = (
+    'AGRUPACIÓN POR HECHO (vale para todo cliente y prima sobre cualquier otra indicación de agrupación): las '
+    'notas del mismo hecho llevan EXACTAMENTE el mismo sub-tema aunque cambien el medio, el titular, las '
+    'palabras, el ángulo, el vocero o el tono. Un hecho que avanza (anuncio, reacciones, desenlace) se nombra '
+    'completo, no por una etapa. Hechos distintos que solo comparten la entidad, la ciudad, el sector o '
+    'palabras clave llevan sub-temas distintos.')
+
 PROMPT_HECHOS = (
     'Eres editor jefe de un monitoreo de medios en Colombia. Recibes las noticias de un dossier (cada id '
     'es una nota o un grupo de notas iguales) con el subtema que les puso otro analista, que trabajó sin '
     'ver el dossier completo. Tu tarea es que cada HECHO tenga UN solo subtema.\n'
     '1. Agrupa los ids que cuentan el MISMO HECHO aunque cambien el medio, el titular, las palabras, el '
     'ángulo o el papel del cliente. El tono NO cuenta: una nota a favor y otra neutra del mismo hecho van juntas.\n'
-    '2. Un caso que avanza es UN solo hecho: el ataque, las declaraciones, la búsqueda, las capturas, la '
-    'muerte y las despedidas de la víctima. Nómbralo por el caso completo («Ataque y muerte del profesor '
-    'Juan Cubillos»), no por una etapa («Captura de atacantes…») ni por algo que todavía no ha pasado.\n'
+    '2. Un caso que avanza es UN solo hecho: un ataque, las reacciones, las capturas y la muerte de la víctima; '
+    'el anuncio de una fusión, la respuesta de los accionistas y la aprobación; la falla de un producto, las '
+    'quejas y el retiro del mercado. Nómbralo por el caso completo («Falla y retiro de la leche Andina»), no '
+    'por una etapa («Quejas de clientes») ni por algo que todavía no ha pasado.\n'
     '3. NO agrupes hechos distintos que solo comparten entidad, vocero, ciudad, sector o palabras '
-    '(dos anuncios del mismo alcalde, el mismo tipo de hecho en dos municipios o con dos víctimas). Una '
-    'crítica con protagonista propio es otro hecho («Peñalosa critica a la Alcaldía por el Bronx» frente a '
-    '«Entrega de primera etapa del Bronx»). Ante la duda, NO agrupes.\n'
+    '(dos anuncios del mismo vocero, dos convenios de la misma empresa, el mismo tipo de hecho en dos '
+    'ciudades o con dos personas, dos ediciones de un evento). Una crítica con protagonista propio es otro '
+    'hecho («Veedores cuestionan el contrato del hospital» frente a «Apertura del hospital»). Ante la duda, '
+    'NO agrupes.\n'
     '4. Subtema del hecho: frase nominal completa de 3 a 8 palabras que sirva para TODAS sus notas, con el '
     'nombre, lugar o programa que lo distingue. Si uno de los propuestos ya lo hace, cópialo tal cual. Sin '
     'comas ni paréntesis; no empieza con verbo, número ni guion; no copia un titular; no repite a la '
@@ -288,7 +298,7 @@ def _pedido_hechos(cfg: dict, bloque: Sequence[dict], etiquetas: Dict[int, dict]
     az = _az()
     lineas = ['CLIENTE: %s' % (cfg.get('brand') or '')]
     if (cfg.get('guia_subtema') or '').strip():
-        lineas.append('GUÍA DE SUBTEMAS DEL CLIENTE: %s' % cfg['guia_subtema'].strip())
+        lineas.append('GUÍA DEL CLIENTE (para NOMBRAR el subtema; qué va junto lo deciden las reglas 1 a 3): %s' % cfg['guia_subtema'].strip())
     lineas.append('NOTICIAS:')
     for g in bloque:
         lineas.append('id=%d | SUBTEMA: «%s» | TITULAR: %s | CONTEXTO: %s' % (
@@ -330,17 +340,22 @@ def _copia_literal(s: str, titulos: Sequence[str]) -> bool:
 
 def consolidar_hechos(cfg: dict, grupos: Sequence[dict], etiquetas: Dict[int, dict],
                       consulta: Callable[[str, str], str], separados: Sequence[frozenset] = (),
-                      omitir: Sequence[int] = (), workers: int = 4) -> Dict[int, str]:
+                      omitir: Sequence[int] = (), workers: int = 4,
+                      lote_de: Optional[Dict[int, int]] = None) -> Dict[int, str]:
     """{grupo: subtema del hecho} para los hechos con 2 o más grupos, y deja
     ese subtema en `etiquetas`. El modelo decide; el código valida:
 
     - cada nota comparte palabras distintivas con otra del hecho;
     - no une el mismo molde en otro lugar o con otra persona, ni pares que
       el evaluador de agrupación separó (`separados`, pares de grupos);
+    - no une dos subtemas que nombran lugares o personas ajenos a la otra nota
+      («Planta de quesos en Pasto» y «… en Duitama»);
     - el rótulo cumple la forma y no trae nombres que no estén en las notas.
 
     Con varios bloques hay una segunda vuelta con un representante por hecho,
-    para unir los que quedaron en bloques distintos. Nunca lanza."""
+    para unir los que quedaron en bloques distintos. Con `lote_de` ({grupo:
+    lote}) los hechos ya vienen unidos dentro de cada lote y solo corre esa
+    segunda vuelta, entre lotes. Nunca lanza."""
     from concurrent.futures import ThreadPoolExecutor
     az = _az()
     omitir = set(omitir)
@@ -362,6 +377,18 @@ def consolidar_hechos(cfg: dict, grupos: Sequence[dict], etiquetas: Dict[int, di
 
     dist = {i: (az._contenido_discriminante(' '.join(tits(i)) + ' ' + cuerpo(i)[:1500])
                 - az.GENERICO_NO_UNEN) - marca for i in por_id}
+    # Nombres propios del subtema que recibió cada grupo y palabras de su nota.
+    # Sin siglas: la otra nota puede traerlas desarrolladas («IA»).
+    propios = {i: {az.raiz(n) for n in az._nombres_propios_en_etiqueta(
+        re.sub(r'\b[A-ZÁÉÍÓÚÑ]{2,}\b', 'x', etiquetas[i].get('sub_tema') or ''), cfg.get('brand') or '', cfg.get('aliases') or [])} for i in por_id}
+    palabras = {i: {az.raiz(w) for w in re.findall(r'[a-z0-9]+', az.nz(' '.join(tits(i)) + ' ' + cuerpo(i)))}
+                for i in por_id}
+
+    def otro_nombre(i, o):
+        """Mismo tipo de hecho con otro lugar o persona: cada subtema nombra
+        a alguien y ninguno de esos nombres sale en la otra nota."""
+        return bool(propios[i] and propios[o]) and not propios[i] & palabras[o] and not propios[o] & palabras[i]
+
     miembros: Dict[int, List[int]] = {i: [i] for i in por_id}   # representante -> grupos
     canon: Dict[int, str] = {}
 
@@ -386,20 +413,30 @@ def consolidar_hechos(cfg: dict, grupos: Sequence[dict], etiquetas: Dict[int, di
                 continue
             if x in miembros and x not in reps:
                 reps.append(x)
-        juntos: List[int] = []
+        # Si el modelo mezcló hechos incompatibles, cada nota va con las
+        # suyas en vez de perderse la unión correcta.
+        partes: List[List[int]] = []
         for r in reps:
             otros = [i for q in reps if q != r for i in miembros[q]]
             if not any(len(dist[i] & dist[o]) >= 2 for i in miembros[r] for o in otros):
                 continue
-            ya = [i for q in juntos for i in miembros[q]]
-            if any(frozenset((i, o)) in separados for i in miembros[r] for o in ya):
-                continue
-            if any(az.conflicto_entre_bloques(tits(i), cuerpo(i), tits(o), cuerpo(o), excl)
-                   for i in miembros[r][:4] for o in ya[:8]):
-                continue
-            juntos.append(r)
-        if len(juntos) < 2:
-            return
+            for parte in partes:
+                if compatible(r, [i for q in parte for i in miembros[q]]):
+                    parte.append(r)
+                    break
+            else:
+                partes.append([r])
+        for parte in partes:
+            if len(parte) > 1:
+                unir(parte, hecho)
+
+    def compatible(r, ya):
+        return not (
+            any(frozenset((i, o)) in separados or otro_nombre(i, o) for i in miembros[r] for o in ya)
+            or any(az.conflicto_entre_bloques(tits(i), cuerpo(i), tits(o), cuerpo(o), excl)
+                   for i in miembros[r][:4] for o in ya[:8]))
+
+    def unir(juntos, hecho):
         ids = [i for r in juntos for i in miembros[r]]
         todo = ' '.join(' '.join(tits(i)) + ' ' + cuerpo(i) for i in ids)
         titulares = [t for i in ids for t in tits(i)]
@@ -426,13 +463,13 @@ def consolidar_hechos(cfg: dict, grupos: Sequence[dict], etiquetas: Dict[int, di
         orden = az._orden_por_afinidad(gs, etiquetas)
         return [orden[i:i + TAM_BLOQUE_HECHOS] for i in range(0, len(orden), TAM_BLOQUE_HECHOS)]
 
-    bloques = bloques_de(vivos)
-    bloque_de = {g['grupo']: n for n, b in enumerate(bloques) for g in b}
-    for hechos in preguntar(bloques):
+    bloques = [] if lote_de else bloques_de(vivos)
+    bloque_de = lote_de or {g['grupo']: n for n, b in enumerate(bloques) for g in b}
+    for hechos in (preguntar(bloques) if bloques else []):
         for h in hechos:
             if isinstance(h, dict):
                 aplicar(h)
-    if len(bloques) > 1:
+    if len(set(bloque_de.values())) > 1:
         # Segunda vuelta: solo representantes que se parecen a uno de otro bloque.
         reps = sorted(miembros)
         inv = defaultdict(set)
@@ -451,6 +488,70 @@ def consolidar_hechos(cfg: dict, grupos: Sequence[dict], etiquetas: Dict[int, di
                     if isinstance(h, dict):
                         aplicar(h)
     return {i: s for r, s in canon.items() for i in miembros[r]}
+
+
+def unir_hechos_entre_lotes(rows: List[dict], lotes: Sequence[Sequence[int]], km: dict, ai_config: dict,
+                            col_marca: str = 'Marca analizada') -> dict:
+    """Dossieres por lotes: el mismo hecho en dos lotes termina con el mismo
+    subtema, para cualquier cliente. No cambia el tono. Nunca lanza."""
+    az = _az()
+    cfg = dict(ai_config or {})
+    out = {'hechos': 0, 'filas': 0, 'costo_usd': 0.0, 'cambios': {}}
+    if len(lotes) < 2 or not cfg.get('consolidar_hechos', True) or cfg.get('subtemas_cerrados') \
+            or cfg.get('columnas_ia') == 'tono':
+        return out
+    haiku = str(cfg.get('motor') or '').lower() == 'haiku'
+    if not haiku and not str(cfg.get('api_key') or '').strip():
+        return out
+    fijos = {az.nz(str((r or {}).get('subtema') or '')) for r in
+             list(cfg.get('subtemas_fijos') or []) + list(cfg.get('rotulos_fijos') or []) if isinstance(r, dict)}
+    fijos |= {'', '-', az.nz(SUB_FOTO), az.nz(SUB_RELACIONADO)}
+    uso = {'input': 0, 'output': 0, 'llamadas': 0}
+    if haiku:
+        import motor_haiku as mh
+        mh.CONSULTAS.clear()
+        consulta = mh.consulta_simple
+    else:
+        llm = {'api_key': cfg.get('api_key') or '', 'model': cfg.get('model') or az.MODELO_DEFECTO,
+               'base_url': cfg.get('base_url') or az.BASE_URL_DEFECTO, 'timeout': int(cfg.get('timeout') or 120)}
+
+        def consulta(s, u):
+            return az.llamar_llm(llm, [{'role': 'system', 'content': s}, {'role': 'user', 'content': u}],
+                                 max_tokens=6000, uso=uso)
+    por_marca: Dict[str, Dict[str, List[int]]] = defaultdict(lambda: defaultdict(list))
+    en_lotes: Dict[Tuple[str, str], Set[int]] = defaultdict(set)
+    for n, idxs in enumerate(lotes):
+        for i in idxs:
+            s = az.nz(str(rows[i].get('Subtema_IA') or ''))
+            if s not in fijos and not rows[i].get('is_duplicate'):
+                por_marca[str(rows[i].get(col_marca) or '')][s].append(i)
+                en_lotes[(str(rows[i].get(col_marca) or ''), s)].add(n)
+    for marca, clases in por_marca.items():
+        grupos, etiquetas, lote_de = [], {}, {}
+        for gid, (s, ms) in enumerate(clases.items(), 1):
+            tits = list(dict.fromkeys(az._titulo_fila(rows[i], km) for i in ms))
+            ctx = next((str(rows[i].get('Contexto analizado')) for i in ms
+                        if str(rows[i].get('Contexto analizado') or '').strip(' -')), '')
+            grupos.append({'grupo': gid, 'n': len(ms), 'idxs': ms, 'titulo': tits[0], 'titulos_alt': tits[1:6],
+                           'texto': az._texto_fila(rows[ms[0]], km), 'contexto_marca': ctx})
+            etiquetas[gid] = {'sub_tema': str(rows[ms[0]].get('Subtema_IA') or '').strip()}
+            # Un subtema que ya está en varios lotes se compara con todos.
+            ns = en_lotes[(marca, s)]
+            lote_de[gid] = next(iter(ns)) if len(ns) == 1 else -gid
+        propia = dict(cfg, brand=marca or cfg.get('brand') or '')
+        try:
+            hechos = consolidar_hechos(propia, grupos, etiquetas, consulta, lote_de=lote_de)
+        except Exception:  # noqa: BLE001 - unir lotes nunca tumba la corrida
+            continue
+        out['hechos'] += len(set(hechos.values()))
+        for g in grupos:
+            for i in g['idxs'] if g['grupo'] in hechos else ():
+                if rows[i].get('Subtema_IA') != hechos[g['grupo']]:
+                    rows[i]['Subtema_IA'] = hechos[g['grupo']]
+                    out['cambios'][i] = hechos[g['grupo']]
+    out['filas'] = len(out['cambios'])
+    out['costo_usd'] = round(sum(mh.CONSULTAS), 6) if haiku else az._costo_aprox_usd(cfg.get('model'), uso)[0]
+    return out
 
 
 def restituir_rotulos(rows: List[dict], mapa: Dict[int, int], km: dict, modelo: Dict[int, str],

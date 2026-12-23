@@ -139,18 +139,18 @@ CASOS = [
 ]
 
 
-def _filas(cliente):
-    casos = [c for c in CASOS if c[0] == cliente]
+def _filas(cliente, casos=None):
+    casos = casos or [c for c in CASOS if c[0] == cliente]
     rows = [{'ID Noticia': str(i + 1), 'Título': c[4], 'Resumen - Aclaracion': c[5], 'CuerpoEs': c[5],
              'Medio': 'Medio %d' % i, 'Tipo de Medio': 'Internet'} for i, c in enumerate(casos)]
     return casos, rows
 
 
-def correr(cliente, modo='perfecto', extra=None):
+def correr(cliente, modo='perfecto', extra=None, casos=None, perfil=None):
     """[(caso, fila)] tras pasar por el motor completo con el modelo simulado."""
-    casos, rows = _filas(cliente)
+    casos, rows = _filas(cliente, casos)
     por_tit = {c[4]: c for c in casos}
-    p = cargar_perfil(cliente)
+    p = perfil or cargar_perfil(cliente)
     km = {'titulo': 'Título', 'resumen': 'Resumen - Aclaracion', 'medio': 'Medio',
           'idnoticia': 'ID Noticia', 'tipodemedio': 'Tipo de Medio'}
 
@@ -159,7 +159,7 @@ def correr(cliente, modo='perfecto', extra=None):
         for g in grupos:
             c = por_tit[g['titulo']]
             t = c[1] if c[1] != NA else N
-            et[g['grupo']] = {'sub_tema': c[3] if (modo == 'redacciones' or c[2] in ('Foto', 'Cont relacionado'))
+            et[g['grupo']] = {'sub_tema': c[3] if (modo != 'perfecto' or c[2] in ('Foto', 'Cont relacionado'))
                               else c[2], 'tono': t}
         return et, {}, {'etiquetas': {str(k): v for k, v in et.items()}, 'corrida': 1}
 
@@ -174,7 +174,9 @@ def correr(cliente, modo='perfecto', extra=None):
         for m in re.finditer(r'id=(\d+) \|.*?TITULAR: (.*?) \| CONTEXTO', usuario):
             c = por_tit.get(m.group(2))
             if c:
-                hechos[c[2]].append(int(m.group(1)))
+                # `excede`: el modelo se equivoca y junta hechos distintos (c[6]).
+                k = c[6] if modo == 'excede' and len(c) > 6 else c[2]
+                hechos[k].append(int(m.group(1)))
         return json.dumps({'hechos': [{'ids': v, 'sub_tema': k} for k, v in hechos.items()
                                       if k not in ('Foto', 'Cont relacionado')]})
 
@@ -190,17 +192,17 @@ def correr(cliente, modo='perfecto', extra=None):
     return list(zip(casos, out))
 
 
-def medir(modo='perfecto', extra=None):
+def medir(modo='perfecto', extra=None, clientes=None):
     """Resumen: tonos correctos y hechos (>=2 notas) con un solo subtema."""
     r = {'notas': 0, 'tono_ok': 0, 'subtema_ok': 0, 'hechos': 0, 'hechos_unidos': 0,
          'fusiones': 0, 'fallos': []}
-    for cliente in (DEF, SEC):
-        pares = correr(cliente, modo, extra)
+    for cliente, casos, perfil in clientes or ((DEF, None, None), (SEC, None, None)):
+        pares = correr(cliente, modo, extra, casos, perfil)
         por_hecho, por_sub = defaultdict(set), defaultdict(set)
         for c, f in pares:
             s, t = f['Subtema_IA'], f['Tono_IA']
             r['notas'] += 1
-            ok_s = az.nz(s) in (az.nz(c[2]), az.nz(c[3])) if modo == 'redacciones' else az.nz(s) == az.nz(c[2])
+            ok_s = az.nz(s) in (az.nz(c[2]), az.nz(c[3])) if modo != 'perfecto' else az.nz(s) == az.nz(c[2])
             r['tono_ok'] += t == c[1]
             r['subtema_ok'] += ok_s
             if t != c[1] or not ok_s:
