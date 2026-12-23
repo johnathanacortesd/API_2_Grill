@@ -324,7 +324,7 @@ def _pares_separados(decisiones: Sequence[dict]):
 
 
 def aplicar_inicial(decisiones: Sequence[dict], cands: Dict[str, Any], mapa: Dict[int, int],
-                    etiquetas: Dict[int, dict]) -> dict:
+                    etiquetas: Dict[int, dict], con_tono: bool = True) -> dict:
     """Antes de las unificaciones deterministas (nivel grupo): "agrupar"
     fija subtema y tono comunes en los grupos de esas notas; "separar"
     le da a cada grupo su subtema propio cuando el grupo no mezcla notas
@@ -350,7 +350,7 @@ def aplicar_inicial(decisiones: Sequence[dict], cands: Dict[str, Any], mapa: Dic
                 e = etiquetas.setdefault(g, {})
                 if sub:
                     e["sub_tema"] = sub
-                if d["tono"]:
+                if d["tono"] and con_tono:
                     e["tono"] = d["tono"]
                 e.setdefault("flags", {})["evaluador_agrupar"] = True
         usados = Counter(_n((etiquetas.get(mapa.get(u)) or {}).get("sub_tema")) for u in d["separar"])
@@ -371,12 +371,13 @@ def aplicar_inicial(decisiones: Sequence[dict], cands: Dict[str, Any], mapa: Dic
 
 
 def hacer_cumplir(decisiones: Sequence[dict], estado: dict, rows: List[dict],
-                  mapa: Dict[int, int]) -> Dict[str, Any]:
+                  mapa: Dict[int, int], con_tono: bool = True) -> Dict[str, Any]:
     """Último paso sobre las filas ya volcadas (después de TODAS las
     unificaciones deterministas, también las que trabajan por fila): deshace
     lo que una unificación haya fusionado contra un "separar" y re-aplica
     cada "agrupar" (mismo Subtema_IA; Tono_IA = el mayoritario tras las
-    reglas de tono, o el del evaluador si hay empate). Devuelve un informe."""
+    reglas de tono, o el del evaluador si hay empate). Con `con_tono=False`
+    solo se une el subtema: el tono es de cada nota. Devuelve un informe."""
     miembros = estado.get("miembros") or {}
     propios = estado.get("propios") or {}
 
@@ -401,7 +402,7 @@ def hacer_cumplir(decisiones: Sequence[dict], estado: dict, rows: List[dict],
         for u in d["agrupar"]:
             if sub:
                 poner(u, sub)
-            if tono:
+            if tono and con_tono:
                 for i in filas(u):
                     rows[i]["Tono_IA"] = tono
         unificados.append(sorted(d["agrupar"]))

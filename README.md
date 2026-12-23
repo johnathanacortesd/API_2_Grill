@@ -42,6 +42,37 @@ El acceso a la interfaz de producción está resguardado mediante autenticación
 
 ## 🚀 Funcionalidades
 
+### Tono hacia la marca y un subtema por hecho (v4.95)
+
+Lleva al motor el criterio con el que se revisan los dossieres de Defensoría y
+de la Secretaría General (`precision_marca.py`):
+
+- **La lectura manda en el tono.** Las reglas por palabras clave ya no cambian
+  el tono que decidió el modelo: donde no coinciden, la nota va al auditor. La
+  regla solo se aplica si el auditor no respondió. Con PKL de tono manda el PKL.
+- **El subtema es el hecho; el tono va aparte.** Las notas del mismo hecho
+  comparten subtema y cada una conserva su tono, según cómo sale la marca.
+- **Consolidación por hecho**, también con Haiku: una consulta más compara los
+  subtemas y une las notas del mismo hecho contadas con otras palabras. El
+  código no une otro lugar, otra persona ni pares que el evaluador separó. Si
+  toda la corrida sale de la memoria, no se consulta.
+- **Más contexto de la marca.** El modelo y el auditor reciben las oraciones
+  donde sale la marca hasta 1.800 caracteres, primero las que traen crítica.
+- **Foto** (Neutro) si la marca solo sale en un crédito de imagen, y **No aplica
+  / Cont relacionado** si solo sale en el enlace a otra nota. «No aplica» no
+  cuenta en los porcentajes de tono.
+- **Perfil del cliente:** `subtemas_fijos` admite `"modo": "emite"` (la frase
+  cuenta solo si la marca la emite), y hay campos nuevos: `rotulos_fijos`,
+  `terminos_relacionados`, `ejemplos`, `tono_por_lectura`, `consolidar_hechos` y
+  `detectar_foto_relacionado`. El subtema fijo de Defensoría pasa de «Alertas
+  Defensoría del Pueblo» a «Alerta temprana».
+- `python tools/banco_skills.py --detalle` mide el código con 35 casos basados
+  en los ejemplos de esas revisiones. El modelo es simulado y siempre acierta:
+  mide lo que el código conserva, no la calidad del modelo.
+- Límites: en dossieres por lotes (más de 800 filas) la consolidación por hecho
+  corre dentro de cada lote; y dos notas casi idénticas forman un solo grupo
+  antes de clasificar, así que comparten tono.
+
 ### Proceso en segundo plano: la app ya no queda en blanco (v4.94)
 
 - El proceso corre en un hilo de fondo del servidor, fuera de la ejecución de

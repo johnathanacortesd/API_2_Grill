@@ -61,14 +61,14 @@ import subtemas_cerrados as subc
 # v4.91: opción del selector de título para archivos que solo traen resumen.
 SIN_TITULO_OPCION = "— Sin título (solo resumen/cuerpo) —"
 from pkl_classifier import PklClassifierError, load_sklearn_estimator
-from perfil_cliente import cargar_perfil, guardar_perfil, listar_perfiles, perfil_a_resumen, slugify
+from perfil_cliente import precision_de, cargar_perfil, guardar_perfil, listar_perfiles, perfil_a_resumen, slugify
 from pipeline import (process_dossier, leer_columnas_xlsx, sugerir_columna,
                       renombrar_columnas_xlsx, construir_ai_config_custom,
                       LimiteFilasError, ErrorSheetsAnalizadas,
                       cargar_ids_analizados_desde_sheets, cargar_hoja_analizadas)
 
 # Versión visible de la app (se muestra en el encabezado). Actualizar en cada release.
-APP_VERSION = "v4.94"
+APP_VERSION = "v4.95"
 
 # v4.74: versión general del motor de Defensoría. No hay cliente fijo: el
 # análisis depende de la marca, los alias y los voceros que se escriban (o
@@ -612,7 +612,7 @@ def _render_resultados(vista: list, analisis: dict, tiempos: list) -> None:
                         color="gray")})
         with tab_filas:
             c1, c2 = st.columns([1, 3])
-            f_tono = c1.selectbox("Tono", ["Todos"] + list(COLORES_TONO), key="res_filtro_tono")
+            f_tono = c1.selectbox("Tono", ["Todos"] + list(COLORES_TONO) + ["No aplica"], key="res_filtro_tono")
             f_txt = c2.text_input("Buscar en título, subtema o medio", key="res_filtro_txt")
             df = pd.DataFrame(vista)
             df = df[[c for c in df.columns if df[c].astype(bool).any()]]
@@ -918,11 +918,13 @@ def main():
                             st.session_state["_perfil_hora_boletin_corte_tarde"] = _ct_p if (isinstance(_ct_p, int) and not isinstance(_ct_p, bool)) else 18
                             st.session_state["_perfil_hora_boletin_manana"] = _perfil_actual.get("hora_boletin_manana") or "1:00 p.m."
                             st.session_state["_perfil_hora_boletin_tarde"] = _perfil_actual.get("hora_boletin_tarde") or "6:00 p.m."
+                            st.session_state["_perfil_precision"] = precision_de(_perfil_actual)
                             st.session_state["_perfil_aplicado"] = sel_perfil
                             st.rerun()
                         st.caption("📋 " + perfil_a_resumen(_perfil_actual))
                 else:
                     st.session_state["_perfil_aplicado"] = None
+                    st.session_state["_perfil_precision"] = precision_de()
                     st.session_state["_perfil_taxonomia"] = None
                     st.session_state["_perfil_guia_subtema"] = GUIA_SUBTEMA_GENERAL
                     st.session_state["_perfil_subtemas_fijos"] = []
@@ -1204,6 +1206,7 @@ def main():
                                         "hora_boletin_tarde": st.session_state.get("_perfil_hora_boletin_tarde") or "6:00 p.m.",
                                         "taxonomia": tax_cargada,
                                         "notas": "",
+                                        **(st.session_state.get("_perfil_precision") or precision_de()),
                                     })
                                     st.toast(f"Perfil de cliente guardado: {_pid}")
                                 except ValueError as exc:
@@ -1225,6 +1228,7 @@ def main():
                             # IA (es determinista, no necesita LLM).
                             if enable_ai or tone_bytes or theme_bytes or prominencia_chk:
                                 st.session_state["pending_ai_config"] = {
+                                    **(st.session_state.get("_perfil_precision") or precision_de()),
                                     "enabled": bool(enable_ai),
                                     "brand": brand_input.strip(),
                                     "aliases": aliases_parsed,
@@ -1560,6 +1564,8 @@ def main():
                         if st.session_state["pending_ai_config"] is not None:
                             st.session_state["pending_ai_config"]["referencias_sheets"] = bool(
                                 referencias_sheets_c)
+                            st.session_state["pending_ai_config"].update(
+                                st.session_state.get("_perfil_precision") or precision_de())
                             st.session_state["pending_ai_config"]["columnas_ia"] = \
                                 OPCIONES_COLUMNAS_IA.get(columnas_ia_c, "ambas")
                         if not enable_ai_c and (tone_bytes_c or theme_bytes_c):

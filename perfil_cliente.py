@@ -70,7 +70,25 @@ def _defaults() -> dict:
         "hora_boletin_manana": "1:00 p.m.",
         "hora_boletin_tarde": "6:00 p.m.",
         "notas": "",
+        # v4.95 (precision_marca.py)
+        "terminos_relacionados": [],   # entidades que cuentan como la marca (adscritas)
+        "ejemplos": [],                # casos ya revisados: "fragmento -> tono / subtema: motivo"
+        "rotulos_fijos": [],           # [{subtema, cuando, tono}]: los decide el modelo
+        "tono_por_lectura": True,      # el modelo + auditor deciden; las reglas solo avisan
+        "consolidar_hechos": True,     # un subtema por hecho en todo el dossier
+        "detectar_foto_relacionado": True,   # Foto y No aplica / Cont relacionado
     }
+
+
+# Campos que viajan tal cual del perfil al motor (ai_config).
+CAMPOS_PRECISION = ("terminos_relacionados", "ejemplos", "rotulos_fijos", "tono_por_lectura",
+                    "consolidar_hechos", "detectar_foto_relacionado")
+
+
+def precision_de(perfil: dict = None) -> dict:
+    """Campos de precisión del perfil (o los valores por defecto sin perfil)."""
+    d = dict(_defaults(), **{k: v for k, v in (perfil or {}).items() if v is not None})
+    return {k: d[k] for k in CAMPOS_PRECISION}
 
 
 def validar_perfil(data: dict) -> list:
@@ -93,6 +111,18 @@ def validar_perfil(data: dict) -> list:
                 not isinstance(r, dict) or not str(r.get("contiene") or "").strip()
                 or not str(r.get("subtema") or "").strip() for r in sf):
             errores.append("'subtemas_fijos' debe ser una lista de {contiene, subtema} con textos no vacíos")
+    for campo in ("terminos_relacionados", "ejemplos"):
+        if not isinstance(d[campo], list) or any(not isinstance(x, str) for x in d[campo]):
+            errores.append("'%s' debe ser una lista de textos" % campo)
+    rf = d["rotulos_fijos"]
+    if not isinstance(rf, list) or any(
+            not isinstance(r, dict) or not str(r.get("subtema") or "").strip()
+            or not str(r.get("cuando") or "").strip()
+            or r.get("tono") not in (None, "", "Positivo", "Neutro", "Negativo") for r in rf):
+        errores.append("'rotulos_fijos' debe ser una lista de {subtema, cuando, tono}")
+    for campo in ("tono_por_lectura", "consolidar_hechos", "detectar_foto_relacionado"):
+        if not isinstance(d[campo], bool):
+            errores.append("'%s' debe ser true/false" % campo)
     if not isinstance(d["clasificar_tipo_genero"], bool):
         errores.append("'clasificar_tipo_genero' debe ser true/false")
     if not isinstance(d["tono_distrito_positivo"], bool):
@@ -137,8 +167,9 @@ def normalizar_perfil(data: dict) -> dict:
     d["criterio_custom"] = str(d["criterio_custom"] or "").strip()
     d["guia_subtema"] = str(d["guia_subtema"] or "").strip()
     d["subtemas_fijos"] = [
-        {"contiene": str(r.get("contiene") or "").strip(),
-         "subtema": str(r.get("subtema") or "").strip()}
+        dict({"contiene": str(r.get("contiene") or "").strip(),
+              "subtema": str(r.get("subtema") or "").strip()},
+             **({"modo": str(r["modo"]).strip()} if r.get("modo") else {}))
         for r in (d["subtemas_fijos"] or [])
         if isinstance(r, dict) and str(r.get("contiene") or "").strip()
         and str(r.get("subtema") or "").strip()

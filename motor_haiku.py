@@ -36,7 +36,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 MODELO_HAIKU = "claude-haiku-5-5"
 POR_PAGINA = 25           # noticias por llamada a leer_noticias
-TOPE_TEXTO = 1200         # caracteres de contexto por noticia
+TOPE_TEXTO = 1800         # caracteres de contexto por noticia
 TOPE_TITULO = 160
 TOPE_ETIQUETA_TITULO = 90  # título en leer_noticias: solo etiqueta de agrupación
 UMBRAL_TITULO = 0.92
@@ -63,7 +63,7 @@ PARALELO_DEFECTO = 4      # agentes clasificadores en paralelo (dossiers grandes
 MIN_PAGINAS_PARALELO = 4  # con menos páginas clasifica un solo agente
 LOTE_AUDITOR = 20         # filas por llamada del auditor de tono
 MAX_AUDITOR = 160         # tope de filas auditadas por corrida
-TOPE_CTX_AUDITOR = 700
+TOPE_CTX_AUDITOR = 1800
 
 # Progreso para la app (las tools corren en este mismo proceso).
 PROGRESO: Dict[str, Any] = {}
@@ -773,7 +773,10 @@ Paso 1, el "rol": qué papel tiene el cliente en la nota.
 Paso 2, el "tono" sale del rol: gestion y logro = Positivo; critica y afectacion = Negativo; equilibrada y referencial = Neutro.
 Comprobaciones:
 - ¿De quién habla la nota? Un asunto grave (muertes, violencia, crisis, quejas contra otros) no es Negativo si el cliente no es el señalado ni el responsable. Una buena noticia de un tercero no es Positivo si el cliente solo está mencionado.
-- Lo que hace o dice un VOCERO en su cargo cuenta como del cliente. Si el cliente o su vocero denuncia, advierte o critica a OTRO, es su labor (gestion), no una crítica contra él.
+- Lo que hace o dice un VOCERO en su cargo cuenta como del cliente. Si el cliente o su vocero denuncia, advierte, rechaza un hecho o critica a OTRO, es su labor (gestion), no una crítica contra él.
+- ¿El cliente ACTÚA o solo INFORMA? "La entidad acompañó a las familias", "emitió una alerta", "presentó su balance" = gestion, aunque la nota trate de otro tema. "Según la entidad, el hecho ocurrió…", sus cifras citadas por un tercero, su nombre en una lista de asistentes o en una biografía, o alguien que le pide intervenir = referencial.
+- ¿Quién es el protagonista de la frase? "X respondió a la entidad" o "la Corte ordenó usar los informes de la entidad" es una acción de X o de la Corte: referencial.
+- Un reclamo o una queja que le pide cuentas al cliente ("vecinos denuncian que no responde", "reprochan su omisión") = critica, aunque la nota no use la palabra crítica.
 - Una entidad con nombre parecido (otro país, otra ciudad, otra institución) no es el cliente: referencial.
 - Ante duda entre Positivo o Negativo y Neutro, elige referencial (Neutro)."""
 
@@ -829,13 +832,13 @@ Ejemplos (cliente: una alcaldía):
 - "Denuncian sobrecostos; la Alcaldía respondió que el contrato cumple la ley" -> rol equilibrada, Neutro.
 - "Homicidios aumentaron 12 %, según cifras de la Alcaldía" -> rol referencial, Neutro (asunto grave, pero la nota no evalúa a la Alcaldía).
 - "Empresa privada ganó premio; al acto asistió un delegado de la Alcaldía" -> rol referencial, Neutro.
-- Que la noticia trate de un hecho malo (atentado, amenaza, violencia, crisis) NO la hace Negativa: Negativo es solo si se critica, denuncia o afecta al cliente mismo. Si el cliente o su vocero rechaza, alerta, se pronuncia o expresa preocupación por ese hecho, el tono es Neutro. Ej.: "La entidad rechazó las amenazas contra la prensa" -> Neutro.
+- Que la noticia trate de un hecho malo (atentado, amenaza, violencia, crisis) NO la hace Negativa: Negativo es solo si se critica, denuncia o afecta al cliente mismo. Si el cliente o su vocero rechaza, alerta o se pronuncia sobre ese hecho, es una acción suya: rol gestion, Positivo. Ej.: "La entidad rechazó las amenazas contra la prensa" -> gestion, Positivo. Si solo confirma o informa el hecho -> referencial, Neutro.
 guardar_clasificacion RECHAZA la fila si el rol y el tono no coinciden.
 Si el pedido trae un bloque <criterio_tono>, ese criterio del cliente MANDA en los casos que nombre: usa el tono que indique y el rol que corresponde a ese tono.
 
 Consistencia, en este orden:
 1. Agrupa las noticias que cuentan el mismo hecho ("igual_a" ya junta títulos idénticos: esas filas no se clasifican, heredan).
-2. A cada grupo dale exactamente el mismo SUBTEMA y TONO. Reutiliza un subtema existente cuando el hecho sea el mismo.
+2. A cada grupo dale exactamente el mismo SUBTEMA: es el hecho, no el papel del cliente. Reutiliza un subtema existente cuando el hecho sea el mismo. El TONO va aparte y se decide nota por nota: en el mismo hecho, la nota que destaca una acción del cliente es Positivo y la que solo lo menciona es Neutro. Un caso que avanza (el ataque, las reacciones, la muerte de la víctima) es un solo hecho, nombrado por el caso completo.
 3. Cuando guardar_clasificacion diga "Faltan por clasificar: 0", llama candidatos_consistencia con desde=0. Si total es 0, terminas. Si no, lanza el ayudante revisor-subtemas con Agent pasándole solo el rango de grupos (desde y cuántos): él ya conoce al cliente, sus alias, voceros y el criterio del tono. Si hay más de 30 grupos, lanza dos en paralelo, cada uno con su mitad. Con sus correcciones llama UNA vez guardar_clasificacion solo con las filas que cambian. No repitas la revisión. (Después, un auditor de tono independiente revisa por su cuenta los tonos de riesgo: no es tarea tuya.)
 </como_trabajas>
 
@@ -879,14 +882,14 @@ PROMPT_REVISOR = (
     "mismo hecho. Nunca fusiones solo porque los subtemas comparten palabras.\n"
     "TAREA 2, subtema preciso.\n"
     "- Si es el mismo hecho: todas las filas llevan UN solo subtema, el que mejor pasa la prueba de "
-    "precisión (reutiliza uno existente antes de escribir otro), y un solo tono.\n"
+    "precisión (reutiliza uno existente antes de escribir otro). El tono NO se iguala.\n"
     "- Si no lo es: déjalas separadas y dale a cada una el dato que la distingue (actor, lugar, "
     "programa). Los grupos 'posible_sobreagrupacion' casi siempre son hechos distintos con un "
     "subtema genérico.\n"
     + RUBRICA_SUBTEMA + "\n"
-    "TAREA 3, tono del grupo. Solo cuando las filas del mismo hecho traen tonos distintos, elige "
-    "el que sostiene el contexto con esta regla (un auditor de tono aparte revisa el resto, no "
-    "cambies tonos de filas que no son del mismo hecho):\n" + RUBRICA_TONO + "\n"
+    "TAREA 3, tono. Cada fila conserva el suyo: dos notas del mismo hecho pueden llevar tonos "
+    "distintos. Corrige un tono solo si contradice claramente esta regla en el contexto de ESA "
+    "fila (un auditor aparte revisa el resto):\n" + RUBRICA_TONO + "\n"
     "Un hecho malo (atentado, amenaza, violencia) que el cliente rechaza o sobre el que alerta "
     "no es Negativo; Negativo solo si se critica o afecta al cliente.\n"
     "Responde SOLO con JSON compacto, sin texto alrededor: "
@@ -905,7 +908,8 @@ PROMPT_AUDITOR_TONO = (
     "1. Ubica en el contexto la mención del cliente, alias o vocero y qué se dice de él.\n"
     "2. Decide el rol y, con él, el tono. Un Negativo exige que la crítica o el hecho adverso recaiga "
     "en el cliente; un Positivo exige que la acción o el resultado favorable sea del cliente.\n"
-    "3. Las filas con el mismo \"subtema\" que cuentan el mismo hecho llevan el mismo tono.\n"
+    "3. Decide cada fila por su propio contexto. Dos filas con el mismo \"subtema\" pueden llevar "
+    "tonos distintos: en una el cliente actúa y en otra solo aparece mencionado.\n"
     "Si el pedido trae \"criterio_tono\", ese criterio del cliente MANDA en los casos que nombre: "
     "usa el tono que indique y el rol que corresponde a ese tono.\n"
     "Responde SOLO con JSON compacto, sin texto alrededor, con TODAS las filas recibidas: "
@@ -1186,6 +1190,37 @@ def reformular_subtemas(fallos: Sequence[dict], modelo: str = MODELO_HAIKU,
     return out
 
 
+CONSULTAS: List[float] = []   # costo de cada `consulta_simple` de la corrida
+
+
+def consulta_simple(sistema: str, usuario: str, modelo: str = MODELO_HAIKU, query_fn=None,
+                    max_budget_usd: float = 0.5) -> str:
+    """Una llamada `query()` sin herramientas. Devuelve el texto. Se puede
+    llamar desde varios hilos. Lanza si falta el SDK o la credencial."""
+    sdk = _sdk()
+    query_fn = query_fn or QUERY_FN
+    if query_fn is None:
+        _preparar_credencial()
+        query_fn = sdk.query
+    salida = {"texto": ""}
+
+    async def _uno():
+        with tempfile.TemporaryDirectory(prefix="motor_haiku_consulta_") as cwd:
+            op = sdk.ClaudeAgentOptions(
+                model=modelo, system_prompt=sistema, tools=[], allowed_tools=[],
+                setting_sources=[], permission_mode="default", cwd=cwd, max_turns=1,
+                max_budget_usd=max_budget_usd,
+                disallowed_tools=["Bash", "Edit", "Read", "Grep", "Glob", "Write", "WebSearch",
+                                  "WebFetch", "Agent"],
+                stderr=lambda linea: None)
+            async for m in query_fn(prompt=usuario, options=op):
+                if isinstance(m, sdk.ResultMessage):
+                    CONSULTAS.append(float(m.total_cost_usd or 0.0))
+                    salida["texto"] = m.result or ""
+    _ejecutar(_uno())
+    return salida["texto"]
+
+
 # ─── auditor de tono (agente aparte, orquestado por código) ───────────────
 # Después del agente principal y su revisor de subtemas, las filas con tono
 # de riesgo pasan por un agente que solo mira una cosa: cómo evalúa la nota
@@ -1199,6 +1234,7 @@ def candidatos_tono() -> List[dict]:
     """Filas cuyo tono conviene verificar, con el motivo. Sin IA."""
     res, datos = _ESTADO["res"], _ESTADO["datos"]
     dudosos = _ESTADO.get("tono_dudoso") or set()
+    alarmas = _ESTADO.get("alarmas") or {}
     tonos_sub: Dict[str, set] = {}
     for fid in _ESTADO["orden"]:
         r = res.get(fid) or {}
@@ -1215,6 +1251,9 @@ def candidatos_tono() -> List[dict]:
         if fid in dudosos:
             motivos.append("el rol y el tono guardados no coincidían")
             peso = 4
+        if fid in alarmas:
+            motivos.append(alarmas[fid])
+            peso = max(peso, 3)
         if r["tono"] != "Neutro" and not menciona_cliente(d["titulo"] + " " + d["contexto"]):
             motivos.append("tono %s sin mención literal del cliente, alias ni voceros" % r["tono"])
             peso = max(peso, 4)
@@ -1246,14 +1285,18 @@ def candidatos_tono() -> List[dict]:
 def auditar_tono(brand: str, aliases: Sequence[str] = (), voceros: Sequence[str] = (),
                  criterio_texto: str = "", modelo: str = MODELO_HAIKU, query_fn=None,
                  lote: int = LOTE_AUDITOR, corrida: Optional[int] = None,
-                 silencioso: bool = False) -> Dict[str, Any]:
+                 silencioso: bool = False,
+                 alarmas: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """Auditor de tono sobre el estado que dejó `clasificar_con_haiku`.
 
     Para lanzarlo aparte (el analizador lo corre a la vez que el evaluador de
     agrupación): `corrida` = el número que devolvió la clasificación; si el
     estado ya es de otra corrida no hace nada. `silencioso` evita llamar al
     callback de progreso (necesario desde un hilo que no es el de la app).
-    Devuelve además "aplicados": {id: tono} con las filas que cambiaron y
+    `alarmas`: {id: motivo}, notas donde las reglas por palabras clave darían
+    otro tono; entran a la auditoría aunque sean Neutras.
+    Devuelve además "auditados": ids con veredicto (o de la memoria del
+    cliente) y sus herederos, y "aplicados": {id: tono} con las filas que cambiaron y
     las que heredan de ellas.
     """
     with _CANDADO:
@@ -1263,11 +1306,17 @@ def auditar_tono(brand: str, aliases: Sequence[str] = (), voceros: Sequence[str]
         cb = _ESTADO.get("progreso_cb")
         if silencioso:
             _ESTADO["progreso_cb"] = None
+        _ESTADO["alarmas"] = {}
+        for fid, motivo in (alarmas or {}).items():
+            if fid in _ESTADO.get("hereda", {}) or fid in _ESTADO.get("datos", {}):
+                _ESTADO["alarmas"].setdefault(_raiz(fid), motivo)
         try:
             aud = _auditar_tono(brand, aliases, voceros, criterio_texto, modelo=modelo,
                                 query_fn=query_fn or QUERY_FN, lote=lote)
         finally:
             _ESTADO["progreso_cb"] = cb
+        leidos = set(aud.get("auditados") or []) | set(_ESTADO.get("previas") or ())
+        aud["auditados"] = sorted(f for f in _ESTADO["res"] if _raiz(f) in leidos)
         cambiados = {c["id"] for c in aud.get("cambios") or []}
         aud["aplicados"] = {fid: r["tono"] for fid, r in _ESTADO["res"].items()
                             if _raiz(fid) in cambiados and r.get("tono")}
@@ -1284,7 +1333,8 @@ def _auditar_tono(brand: str, aliases: Sequence[str] = (), voceros: Sequence[str
     Nunca lanza: ante un error deja los tonos como estaban.
     """
     AUDITORIA.clear()
-    AUDITORIA.update(candidatos=0, lotes=0, costo_usd=0.0, cambios=[], confirmados=0, error=None)
+    AUDITORIA.update(candidatos=0, lotes=0, costo_usd=0.0, cambios=[], confirmados=0, auditados=[],
+                     error=None)
     cands = candidatos_tono()
     AUDITORIA["candidatos"] = len(cands)
     if not cands:
@@ -1347,6 +1397,7 @@ def _auditar_tono(brand: str, aliases: Sequence[str] = (), voceros: Sequence[str
             if fid not in pedidos or tono not in TONOS or ROLES.get(rol) != tono:
                 continue
             pedidos.discard(fid)            # un veredicto por fila
+            AUDITORIA["auditados"].append(fid)
             antes = res.get(fid) or {}
             if antes.get("tono") == tono:
                 AUDITORIA["confirmados"] += 1
