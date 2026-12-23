@@ -778,7 +778,11 @@ Comprobaciones:
 - ¿Quién es el protagonista de la frase? "X respondió a la entidad" o "la Corte ordenó usar los informes de la entidad" es una acción de X o de la Corte: referencial.
 - Un reclamo o una queja que le pide cuentas al cliente ("vecinos denuncian que no responde", "reprochan su omisión") = critica, aunque la nota no use la palabra crítica.
 - Una entidad con nombre parecido (otro país, otra ciudad, otra institución) no es el cliente: referencial.
-- Ante duda entre Positivo o Negativo y Neutro, elige referencial (Neutro)."""
+- RECONOCIMIENTO: si el cliente recibe un reconocimiento, premio, homenaje o agradecimiento público, es logro (Positivo), aunque lo comparta con otras entidades, salga en una lista de reconocidos y la nota trate de otra cosa. Distinto es estar en una lista de asistentes, aliados o patrocinadores sin que se le reconozca nada: referencial.
+- ATENCIÓN: si el cliente recibe, acepta o atiende a alguien y con eso el caso avanza (un paciente que nadie recibía, una comunidad que pedía ayuda), o el usuario agradece o valora su atención, es gestion (Positivo). Si solo es el LUGAR donde alguien estuvo, nació, murió o fue trasladado, referencial.
+- RESULTADO EN SEGUNDO PLANO: si dentro de una nota sobre otro asunto se cuenta algo que el cliente inauguró, amplió, logró o presta (con su nombre), es gestion o logro (Positivo), aunque sean una o dos frases.
+- ACUSACIÓN SIN RESPUESTA: si a alguien le falta algo que el cliente debía dar o hacer (un examen que no aparece en la historia clínica que entregó, una atención negada, una respuesta que no llegó) y la nota no trae la versión del cliente, es critica (Negativo), aunque el tono de la nota sea sobrio, el cliente no sea el protagonista o el caso apunte sobre todo a otro. Con su respuesta: equilibrada (Neutro). Si la acusación es solo contra un tercero, referencial.
+- Los cuatro casos anteriores no son dudas: decídelos así. En los demás, ante duda entre Positivo o Negativo y Neutro, elige referencial (Neutro)."""
 
 RUBRICA_SUBTEMA = """Cómo se redacta un SUBTEMA preciso:
 1. Identifica el HECHO principal de la nota: qué pasó (no el papel del cliente, no un párrafo lateral). Si el cliente solo opina sobre un asunto, el subtema es ese asunto.

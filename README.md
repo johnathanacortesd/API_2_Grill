@@ -42,6 +42,20 @@ El acceso a la interfaz de producción está resguardado mediante autenticación
 
 ## 🚀 Funcionalidades
 
+### Los Neutros también se releen (v4.96)
+
+- **Reconocimiento:** si la marca recibe un reconocimiento, premio o agradecimiento es Positivo, aunque lo comparta con otras entidades.
+- **Atención:** recibir o atender a alguien y resolver el caso es Positivo; ser solo el lugar donde alguien estuvo es Neutro.
+- **Acusación sin respuesta:** si la nota atribuye a la marca una falla u omisión y no trae su versión, es Negativo.
+- `senales_tono` (`precision_marca.py`) busca esas situaciones junto a la marca y manda la nota al auditor. Nunca cambia un tono por su cuenta.
+- `reglas_menciones` (perfil, opcional): la nota debe hablar de la empresa de su «Menciones - Empresa»; si no, queda «No aplica» con el motivo en el subtema. En Fundación Santa Fe, las filas de Serena del Mar exigen que la nota hable del hospital.
+
+```json
+"reglas_menciones": [{"empresa": "Centro Hosp. Serena del Mar", "exige": ["Hospital Serena del Mar"],
+  "nombre": ["Serena del Mar"], "junto_a": ["hospital", "clínica"], "excluye": ["Fundación Serena del Mar"],
+  "tono": "No aplica", "subtema": "Sin mención a hospital", "motivos": {}}]
+```
+
 ### Tono hacia la marca y un subtema por hecho (v4.95)
 
 Lleva al motor el criterio con el que se revisan los dossieres de Defensoría y

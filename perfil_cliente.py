@@ -77,12 +77,14 @@ def _defaults() -> dict:
         "tono_por_lectura": True,      # el modelo + auditor deciden; las reglas solo avisan
         "consolidar_hechos": True,     # un subtema por hecho en todo el dossier
         "detectar_foto_relacionado": True,   # Foto y No aplica / Cont relacionado
+        # v4.96: [{empresa, exige, nombre, junto_a, excluye, tono, subtema, motivos}]
+        "reglas_menciones": [],        # la nota debe hablar de la empresa de su fila
     }
 
 
 # Campos que viajan tal cual del perfil al motor (ai_config).
 CAMPOS_PRECISION = ("terminos_relacionados", "ejemplos", "rotulos_fijos", "tono_por_lectura",
-                    "consolidar_hechos", "detectar_foto_relacionado")
+                    "consolidar_hechos", "detectar_foto_relacionado", "reglas_menciones")
 
 
 def precision_de(perfil: dict = None) -> dict:
@@ -120,6 +122,15 @@ def validar_perfil(data: dict) -> list:
             or not str(r.get("cuando") or "").strip()
             or r.get("tono") not in (None, "", "Positivo", "Neutro", "Negativo") for r in rf):
         errores.append("'rotulos_fijos' debe ser una lista de {subtema, cuando, tono}")
+    rm = d["reglas_menciones"]
+    if not isinstance(rm, list) or any(
+            not isinstance(r, dict) or not str(r.get("empresa") or "").strip()
+            or r.get("tono") not in (None, "", "Positivo", "Neutro", "Negativo", "No aplica")
+            or not isinstance(r.get("motivos") or {}, dict)
+            or not r.get("exige") or any(
+                not isinstance(r.get(k) or [], list) or any(not isinstance(x, str) for x in r.get(k) or [])
+                for k in ("exige", "nombre", "junto_a", "excluye")) for r in rm):
+        errores.append("'reglas_menciones' debe ser una lista de {empresa, exige: [textos], ...}")
     for campo in ("tono_por_lectura", "consolidar_hechos", "detectar_foto_relacionado"):
         if not isinstance(d[campo], bool):
             errores.append("'%s' debe ser true/false" % campo)
