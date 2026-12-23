@@ -47,7 +47,7 @@ from coherencia_texto import expandir_voceros, matriz_similitud, texto_noticia, 
 from precision_marca import (  # v4.95 (importa este módulo de forma perezosa)
     REGLA_HECHOS,
     TOPE_CONTEXTO_MODELO, aplicar_reglas_menciones, aplicar_tipo_mencion, bloques_mismo_pasaje, consolidar_hechos,
-    accion_explicita, garantizar_reconocimiento, reconocimiento_explicito, contexto_para_modelo,
+    accion_explicita, garantizar_reconocimiento, nombrar_por_mayoria, reconocimiento_explicito, contexto_para_modelo,
     grupos_con_rotulo_fijo, guia_rotulos, motivo_alarma, regla_fija_aplica, restituir_rotulos,
     rotulo_valido, senales_tono, sugerencias_tono)
 from catalogo_tono_tema import (
@@ -498,7 +498,7 @@ MODELO_DEFECTO = "gpt-6-luna"
 # v4.53: sello del analizador. El encabezado de la app lo muestra junto a
 # APP_VERSION; si el despliegue muestra un sello distinto (o "sin-sello"),
 # el contenedor NO corre este archivo aunque el encabezado diga otra versión.
-ANALYZER_BUILD = "v4.97-reconocimiento-y-hechos"  # v4.97: reconocimiento explícito = Positivo y segunda vuelta de hechos; v4.96: los Neutros con señales se releen y reglas por empresa; v4.95: la lectura manda en el tono y un subtema por hecho (v4.89: fusión por cuerpo, agrupación PKL, cachés, tema por subtema y lugares; v4.88: forma del subtema)
+ANALYZER_BUILD = "v4.98-nombre-por-mayoria"  # v4.98: el subtema nombra lo que cuenta la mayoría de sus notas; v4.97: reconocimiento explícito = Positivo y segunda vuelta de hechos; v4.96: los Neutros con señales se releen y reglas por empresa; v4.95: la lectura manda en el tono y un subtema por hecho (v4.89: fusión por cuerpo, agrupación PKL, cachés, tema por subtema y lugares; v4.88: forma del subtema)
 # v4.53: solo cambia el sello (la lógica del analizador no se toca en esta versión;
 # el cambio es de interfaz).
 JEV_URL_DEFECTO = "https://api.typesafe.ai/v1/systemone"
@@ -10604,6 +10604,26 @@ def enrich_rows_with_ai(
     if isinstance(_refs, list) and _refs:
         _ULTIMO_RESUMEN['referencias_sheets_leidas'] = len(_refs)
         _ULTIMO_RESUMEN['subtemas_de_la_hoja'] = anclar_subtemas_hoja(rows, km, _refs, mapa=mapa)
+
+    # v4.98 (regla del usuario): el nombre del subtema le sirve a la mayoría de
+    # sus notas; no cambia qué notas van juntas.
+    _ULTIMO_RESUMEN.pop('subtemas_renombrados_por_mayoria', None)
+    if cfg['consolidar_hechos'] and cfg['columnas_ia'] != 'tono' and not cfg.get('subtemas_cerrados'):
+        _consulta_nombre = None
+        if haiku:
+            import motor_haiku as _mhn
+            _mhn.CONSULTAS.clear()
+            _consulta_nombre = _mhn.consulta_simple
+        elif (cfg.get('api_key') or '').strip():
+            def _consulta_nombre(_s, _u):
+                return llamar_llm(cfg, [{'role': 'system', 'content': _s}, {'role': 'user', 'content': _u}], uso=uso)
+        _ren = nombrar_por_mayoria(rows, km, _consulta_nombre, brand, [
+            (r or {}).get('subtema') or (r or {}).get('tema') or '' for r in
+            list(cfg['subtemas_fijos']) + list(cfg['rotulos_fijos']) + list(_refs or []) if isinstance(r, dict)])
+        if haiku:
+            info_haiku['costo_usd'] = round(float(info_haiku.get('costo_usd') or 0.0) + sum(_mhn.CONSULTAS), 6)
+        if _ren:
+            _ULTIMO_RESUMEN['subtemas_renombrados_por_mayoria'] = _ren
 
     # v4.88 (regla del usuario): ningún subtema con comas ni empezando con
     # verbo, número o guion. Último pase sobre lo que se exporta.

@@ -766,6 +766,86 @@ def consolidar_hechos(cfg: dict, grupos: Sequence[dict], etiquetas: Dict[int, di
     return {i: s for r, s in canon.items() for i in miembros[r]}
 
 
+# ─── el nombre le sirve a la mayoría de las notas ─────────────────────────
+
+# Subtemas que nombran una reacción, no el hecho: {inicio del rótulo: cómo se
+# dice en una nota que de verdad trata de eso}. Sobre texto normalizado.
+_REACCIONES = tuple((re.compile(r'^(?:%s)\b' % a), re.compile(r'\b(?:%s)' % b)) for a, b in (
+    (r'desmentidos?|desmentida|negacion|negativa', r'desmi\w+|desment\w+|nieg\w+|nego\b|negaron|negando|falso|falsa|desestim\w+'
+                                                  r'|cortina de humo|no existe|no hubo|descart\w+'),
+    (r'respuestas?|replicas?|aclaracion(?:es)?|defensa', r'respond\w+|respuesta|replic\w+|aclar\w+|defiend\w+|defendi\w+'
+                                                         r'|rompio el silencio|se pronunci\w+|explic\w+|contest\w+'),
+    (r'reaccion(?:es)?|rechazos?|repudio', r'reaccion\w*|rechaz\w+|repudi\w+|conden\w+|lament\w+|solidari\w+'),
+))
+MIN_NOTAS_NOMBRE = 3
+
+PROMPT_NOMBRE = (
+    'Eres editor de un monitoreo de medios en Colombia. Un grupo de notas del MISMO hecho lleva un subtema que solo '
+    'describe a una minoría de ellas (una reacción o una etapa). Escribe un subtema que les sirva a TODAS: nombra el '
+    'hecho que dio origen al caso, con su protagonista. Ej.: si 30 notas cuentan la denuncia de un plan contra Ana '
+    'Ruiz y 10 el desmentido, «Denuncia de presunto plan contra Ana Ruiz», no «Desmentido del plan». Frase nominal '
+    'completa de 3 a 8 palabras, sin comas ni paréntesis; no empieza con verbo ni número; no copia un titular; no '
+    'afirma como cierto lo que es denuncia o versión. Responde SOLO JSON: {"sub_tema":"..."}.')
+
+
+def reaccion_minoritaria(sub: str, notas: Sequence[str]) -> Optional[Tuple[int, int]]:
+    """(notas que tratan de la reacción, total) si el subtema nombra una
+    reacción que está en menos de la mitad de las notas; None si está bien."""
+    az = _az()
+    for inicio, dicho in _REACCIONES:
+        if inicio.match(az.nz(sub)):
+            n = sum(bool(dicho.search(az.nz(t))) for t in notas)
+            return (n, len(notas)) if n * 2 < len(notas) else None
+    return None
+
+
+def nombrar_por_mayoria(rows: List[dict], km: dict, consulta: Optional[Callable[[str, str], str]],
+                        marca: str = '', protegidos: Sequence[str] = ()) -> Dict[str, str]:
+    """{subtema anterior: nuevo}. Solo cambia el NOMBRE de un subtema, en todas
+    sus filas: nunca qué notas van juntas. Nunca lanza."""
+    az = _az()
+    fuera = {az.nz(x) for x in protegidos} | {'', '-', az.nz(SUB_FOTO), az.nz(SUB_RELACIONADO)}
+    clases: Dict[str, List[int]] = defaultdict(list)
+    for i, r in enumerate(rows):
+        s = az.nz(str(r.get('Subtema_IA') or ''))
+        if s not in fuera and not r.get('is_duplicate'):
+            clases[s].append(i)
+    out: Dict[str, str] = {}
+    for s, idxs in list(clases.items()):
+        if len(idxs) < MIN_NOTAS_NOMBRE:
+            continue
+        actual = str(rows[idxs[0]].get('Subtema_IA') or '').strip()
+        titulares = [az._titulo_fila(rows[i], km) for i in idxs]
+        minoria = reaccion_minoritaria(actual, titulares)
+        if not minoria:
+            continue
+        propuesta = ''
+        if consulta:
+            try:
+                txt = consulta(PROMPT_NOMBRE, 'SUBTEMA ACTUAL: «%s» (solo describe %d de %d notas)\nTITULARES:\n%s' % (
+                    actual, minoria[0], minoria[1],
+                    '\n'.join('- %s' % az.sq(t)[:180] for t in list(dict.fromkeys(titulares))[:50]))) or ''
+                data = json.loads(txt[txt.find('{'):txt.rfind('}') + 1])
+                propuesta = re.sub(r'\s+', ' ', str(data.get('sub_tema') or '')).strip(' .«»"\'')
+            except Exception:  # noqa: BLE001 - sin respuesta queda el nombre de respaldo
+                propuesta = ''
+        todo = ' '.join('%s %s' % (t, str(rows[i].get('Contexto analizado') or '')[:1500])
+                        for t, i in zip(titulares, idxs))
+        # Respaldo sin modelo: «Desmentido de X» -> «Caso de X».
+        m = re.match(r'(?:desmentidos?|negaci[oó]n)\s+(del?\s+.+)$', actual, re.I)
+        for nuevo in (propuesta, 'Caso ' + m.group(1) if m else ''):
+            if nuevo and rotulo_valido(nuevo) and not reaccion_minoritaria(nuevo, titulares) \
+                    and az.nz(nuevo) not in clases and not _copia_literal(nuevo, titulares) \
+                    and az._etiqueta_fiel_a_texto(nuevo, '', todo, marca, []) \
+                    and _nombra_el_asunto(nuevo, todo, [marca]):
+                for i in idxs:
+                    rows[i]['Subtema_IA'] = nuevo
+                clases[az.nz(nuevo)] = clases.pop(s)
+                out[actual] = nuevo
+                break
+    return out
+
+
 def unir_hechos_entre_lotes(rows: List[dict], lotes: Sequence[Sequence[int]], km: dict, ai_config: dict,
                             col_marca: str = 'Marca analizada') -> dict:
     """Dossieres por lotes: el mismo hecho en dos lotes termina con el mismo
@@ -825,6 +905,13 @@ def unir_hechos_entre_lotes(rows: List[dict], lotes: Sequence[Sequence[int]], km
                 if rows[i].get('Subtema_IA') != hechos[g['grupo']]:
                     rows[i]['Subtema_IA'] = hechos[g['grupo']]
                     out['cambios'][i] = hechos[g['grupo']]
+    # Con todos los lotes juntos cambia qué es mayoría.
+    antes = {i: r.get('Subtema_IA') for i, r in enumerate(rows)}
+    try:
+        nombrar_por_mayoria(rows, km, consulta, str(cfg.get('brand') or ''), fijos)
+    except Exception:  # noqa: BLE001
+        pass
+    out['cambios'].update({i: r['Subtema_IA'] for i, r in enumerate(rows) if r.get('Subtema_IA') != antes[i]})
     out['filas'] = len(out['cambios'])
     out['costo_usd'] = round(sum(mh.CONSULTAS), 6) if haiku else az._costo_aprox_usd(cfg.get('model'), uso)[0]
     return out
