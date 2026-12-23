@@ -42,6 +42,10 @@ El acceso a la interfaz de producción está resguardado mediante autenticación
 
 ## 🚀 Funcionalidades
 
+### El nombre del subtema representa a la mayoría (v4.98)
+
+Si un subtema nombra una reacción («Desmentido de…», «Respuesta de…», «Rechazo a…») que está en los titulares de menos de la mitad de sus notas, se renombra por el hecho que dio origen al caso (`nombrar_por_mayoria`). Solo cambia el nombre, nunca qué notas van juntas. Los subtemas fijos del perfil no se tocan.
+
 ### Reconocimientos garantizados y hechos completos (v4.97)
 
 - Si el texto dice de forma explícita que la marca recibe un reconocimiento, que recibe a un paciente que nadie recibía, o que inaugura o anuncia algo propio, un Neutro sube a Positivo por código (`garantizar_reconocimiento`). «Reconocido **por** la marca» o «premio entregado **en** la marca» no cuentan.
