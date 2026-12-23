@@ -108,7 +108,7 @@ class TestPerfil(unittest.TestCase):
     def test_guia_conserva_alertas_y_precision(self):
         with open(os.path.join(RAIZ, 'clientes', 'defensoria_del_pueblo.json'), encoding='utf-8') as f:
             d = json.load(f)
-        self.assertIn('Alertas Defensoría del Pueblo', d['guia_subtema'])
+        self.assertIn('EXACTAMENTE \'Alerta temprana\'', d['guia_subtema'])
         self.assertIn('NO fuerces', d['guia_subtema'])
         self.assertFalse(d['clasificar_tipo_genero'])
         self.assertEqual((d['hora_boletin_manana'], d['hora_boletin_tarde']), ('8:00 a.m.', '4:00 p.m.'))

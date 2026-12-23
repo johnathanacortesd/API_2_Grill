@@ -13,7 +13,10 @@ que tardan 500. Con archivos grandes se procesa por lotes, en orden:
 4. Después de cada lote, las noticias iguales o casi iguales (mismo criterio
    de `memoria_cliente.buscar_referencia`) a una de un lote anterior toman su
    mismo Tono_IA, Subtema_IA y Tema_IA, medidos hacia la misma marca.
-5. Al final, el mismo subtema lleva el mismo tema en todo el archivo.
+5. Las notas del mismo hecho que cayeron en lotes distintos, aunque lo cuenten
+   con otras palabras, toman un solo subtema (`unir_hechos_entre_lotes`); el
+   tono de cada nota no cambia.
+6. Al final, el mismo subtema lleva el mismo tema en todo el archivo.
 
 Con TAM_LOTE_FILAS filas o menos este módulo no se usa.
 """
@@ -278,9 +281,22 @@ def enrich_por_lotes(rows: List[dict], km: dict, ai_config: dict, ai_extra: dict
                 if t.lower() not in {x.lower() for x in temas_previos}:
                     temas_previos.append(t)
         analisis = fusionar_analisis(analisis, res)
+    from precision_marca import unir_hechos_entre_lotes
+    if progress:
+        progress(93, "Uniendo los hechos que quedaron en lotes distintos…")
+    union = unir_hechos_entre_lotes(rows, lotes, km, dict(ai_config or {}, **(ai_extra or {})), col_marca)
+    cambios = union.pop("cambios")
+    if cambios:
+        idk = km.get("idnoticia", "ID Noticia")
+        por_id = {str(rows[i].get(idk) or ""): s for i, s in cambios.items()}
+        for x in analisis.get("para_revisar") or []:
+            if x.get("id") and str(x["id"]) in por_id:
+                x["subtema"] = por_id[str(x["id"])]
+    analisis["costo_aprox_usd"] = round(float(analisis.get("costo_aprox_usd") or 0) + union["costo_usd"], 4)
     for r in rows:
         r.pop("_pos_lote", None)
     analisis["lotes"] = {"lotes": len(lotes), "filas_por_lote": tam,
                          "filas_ancladas_a_lotes_previos": anclados,
+                         "hechos_unidos_entre_lotes": union["hechos"],
                          "segundos": round(time.time() - t0, 1)}
     return rows, analisis

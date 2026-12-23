@@ -57,7 +57,7 @@ def test_alerta_temprana_en_texto_o_rotulo_va_al_fijo():
            'Tutela por alimentación de detenidos en Cartagena', 'La Defensoría presentó la tutela.'),
     ]
     assert az.garantizar_subtemas_fijos_filas(rows, KM, P['subtemas_fijos']) == 3
-    assert [r['Subtema_IA'] for r in rows] == ['Alertas Defensoría del Pueblo'] * 3 + [
+    assert [r['Subtema_IA'] for r in rows] == ['Alerta temprana'] * 3 + [
         'Tutela por alimentación de detenidos en Cartagena']
 
 

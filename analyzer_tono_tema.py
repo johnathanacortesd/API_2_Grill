@@ -44,6 +44,11 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 import requests
 
 from coherencia_texto import expandir_voceros, matriz_similitud, texto_noticia, tokens_marca
+from precision_marca import (  # v4.95 (importa este módulo de forma perezosa)
+    REGLA_HECHOS,
+    TOPE_CONTEXTO_MODELO, aplicar_tipo_mencion, bloques_mismo_pasaje, consolidar_hechos, contexto_para_modelo,
+    grupos_con_rotulo_fijo, guia_rotulos, motivo_alarma, regla_fija_aplica, restituir_rotulos,
+    rotulo_valido, sugerencias_tono)
 from catalogo_tono_tema import (
     CRITERIOS_TONO, CUBO_PROHIBIDO, EJEMPLOS, EJEMPLOS_SECTOR, EJEMPLOS_TEMA, MAX_PAL, META_CUBO,
     MIN_PAL, REGLAS_SUBTEMA, REGLAS_TEMA, TEMA_MAX_PAL, TEMA_MIN_PAL, TEMAS_EJEMPLO_BUENOS,
@@ -492,7 +497,7 @@ MODELO_DEFECTO = "gpt-6-luna"
 # v4.53: sello del analizador. El encabezado de la app lo muestra junto a
 # APP_VERSION; si el despliegue muestra un sello distinto (o "sin-sello"),
 # el contenedor NO corre este archivo aunque el encabezado diga otra versión.
-ANALYZER_BUILD = "v4.89-perdidas-v474"  # v4.89: fusión por cuerpo, agrupación PKL, cachés, tema por subtema y lugares (v4.88: forma del subtema)
+ANALYZER_BUILD = "v4.95-tono-marca-hecho"  # v4.95: la lectura manda en el tono y un subtema por hecho (v4.89: fusión por cuerpo, agrupación PKL, cachés, tema por subtema y lugares; v4.88: forma del subtema)
 # v4.53: solo cambia el sello (la lógica del analizador no se toca en esta versión;
 # el cambio es de interfaz).
 JEV_URL_DEFECTO = "https://api.typesafe.ai/v1/systemone"
@@ -2613,7 +2618,8 @@ def prompt_sistema(cfg: dict) -> str:
         '',
         'MARCA / ENTIDAD OBJETIVO: %s' % (cfg.get('brand') or 'la entidad'),
         'VOCERO(S): %s' % (', '.join(cfg.get('voceros') or []) or 'no definido'),
-        'ALIAS Y FORMAS DE NOMBRARLA: %s' % (', '.join(cfg.get('aliases') or []) or 'ninguno'),
+        'ALIAS Y FORMAS DE NOMBRARLA: %s' % (', '.join(
+            (cfg.get('aliases') or []) + (cfg.get('relacionados') or [])) or 'ninguno'),
         '',
         'REGLA DE TONO',
         regla,
@@ -2727,8 +2733,10 @@ def auditor_luna_activo(cfg: dict) -> bool:
 def candidatos_tono_luna(cfg: dict, grupos: Sequence[dict], etiquetas: Dict[int, dict]) -> List[dict]:
     """Grupos cuyo tono conviene volver a leer, con el motivo. Sin IA."""
     import motor_haiku as _mh
-    terminos = _mh.terminos_cliente(cfg.get('brand') or '', cfg.get('aliases') or [],
-                                    cfg.get('voceros') or [])
+    terminos = _mh.terminos_cliente(
+        cfg.get('brand') or '', (cfg.get('aliases') or []) + (cfg.get('relacionados') or []),
+        cfg.get('voceros') or [])
+    alarmas = cfg.get('_alarmas_tono') or {}
     dudosos = set(cfg.get('_tono_dudoso_luna') or ())
     tonos_sub: Dict[str, set] = defaultdict(set)
     for g in grupos:
@@ -2742,8 +2750,12 @@ def candidatos_tono_luna(cfg: dict, grupos: Sequence[dict], etiquetas: Dict[int,
         if tono not in TONOS:
             continue
         tit = str(g.get('titulo') or '')
-        ctx = str(g.get('contexto_marca') or g.get('contexto') or g.get('texto') or '')
+        ctx = str(g.get('contexto_modelo') or g.get('contexto_marca') or g.get('contexto')
+                  or g.get('texto') or '')
         motivos, peso = [], 0
+        if g['grupo'] in alarmas:
+            motivos.append(motivo_alarma(alarmas[g['grupo']]))
+            peso = 3
         if g['grupo'] in dudosos:
             motivos.append('el rol y el tono no coincidían')
             peso = 4
@@ -2761,7 +2773,7 @@ def candidatos_tono_luna(cfg: dict, grupos: Sequence[dict], etiquetas: Dict[int,
                            'resultado favorable es suyo y no una mención de paso')
             peso = max(peso, 1)
         if motivos:
-            out.append({'id': str(g['grupo']), 'titulo': tit[:220], 'contexto': ctx[:700],
+            out.append({'id': str(g['grupo']), 'titulo': tit[:220], 'contexto': ctx[:TOPE_CONTEXTO_MODELO],
                         'subtema': e.get('sub_tema') or '', 'tono_actual': tono,
                         'rol_actual': e.get('rol') or '', 'motivos': motivos, '_peso': peso})
     out.sort(key=lambda c: -c['_peso'])
@@ -2777,7 +2789,7 @@ def auditar_tono_luna(cfg: dict, grupos: Sequence[dict], etiquetas: Dict[int, di
     """Devuelve {candidatos, lotes, cambios:[{grupo, de, a, rol, razon}], confirmados,
     error}. No modifica `etiquetas` (corre a la vez que el evaluador de
     agrupación): los cambios se aplican después. Nunca lanza."""
-    out = {'candidatos': 0, 'lotes': 0, 'cambios': [], 'confirmados': 0, 'error': None}
+    out = {'candidatos': 0, 'lotes': 0, 'cambios': [], 'confirmados': 0, 'auditados': [], 'error': None}
     try:
         import motor_haiku as _mh
         cands = candidatos_tono_luna(cfg, grupos, etiquetas)
@@ -2827,6 +2839,7 @@ def auditar_tono_luna(cfg: dict, grupos: Sequence[dict], etiquetas: Dict[int, di
                 except ValueError:
                     continue
                 antes = (etiquetas.get(gid) or {}).get('tono')
+                out['auditados'].append(gid)
                 if antes == tono:
                     out['confirmados'] += 1
                     continue
@@ -2881,7 +2894,7 @@ def prompt_lote(grupos_lote: Sequence[dict], candidatos: Sequence[str]) -> str:
             b.append('OTROS TITULARES DEL MISMO GRUPO: %s'
                      % ' // '.join(sq(t)[:120] for t in g['titulos_alt']))
         b.append('CONTEXTO LITERAL DE LA MARCA (fuente para el TONO: como sale la marca/alias/voceros): %s'
-                 % sq(g.get('contexto') or g.get('texto', ''))[:6000])
+                 % sq(g.get('contexto_modelo') or g.get('contexto') or g.get('texto', ''))[:6000])
         # v4.63: el SUBTEMA se sintetiza del hecho principal de la noticia
         # completa, no del parrafo de la marca: enviar el cuerpo (lead) es
         # lo que evita etiquetas de parrafo lateral («Inscripcion
@@ -3275,6 +3288,8 @@ def etiquetar_grupos(cfg: dict, grupos: List[dict], progress: Optional[Callable]
         fallos = []
         for g in grupos:
             e = etiquetas[g['grupo']]
+            if grupos_con_rotulo_fijo({0: e}, cfg.get('rotulos_fijos') or []):
+                continue        # rótulo fijo del perfil («Aspirantes Alcaldía»)
             pr = validar(e['sub_tema'], e['tono'],
                          [g['titulo']] + g.get('titulos_alt', []) + [g['texto']])
             duros = [x for x in pr if not x.startswith('revisar_anclaje')]
@@ -6504,7 +6519,7 @@ def garantizar_coherencia_hecho(rows: List[dict], mapa: Dict[int, int],
                                 etiquetas: Dict[int, dict],
                                 ajustes_subtema: Optional[Dict[int, str]], km: dict,
                                 brand: str = '', aliases: Sequence[str] = (),
-                                voceros: Sequence[str] = ()
+                                voceros: Sequence[str] = (), tono_por_nota: bool = False
                                 ) -> Tuple[Dict[int, str], int, int]:
     """Garantía FINAL (v1.29): misma noticia => mismo subtema y mismo tono.
 
@@ -6610,6 +6625,9 @@ def garantizar_coherencia_hecho(rows: List[dict], mapa: Dict[int, int],
                 finales[i] = nuevo
                 cambios_sub += 1
 
+    if tono_por_nota:
+        # v4.95: mismo hecho, mismo subtema; el tono de cada nota es suyo.
+        return ajustes, cambios_sub, 0
     # --- tono: un subtema final (o un hecho) = un tono ---
     gids = sorted({mapa[i] for i in filas})
     pg = {g: g for g in gids}
@@ -8403,9 +8421,9 @@ def garantizar_subtemas_fijos_filas(rows: List[dict], km: dict, reglas,
     en el titular, el Resumen, el CuerpoEs, el Contexto analizado o en el
     propio Subtema_IA, y a las filas de la MISMA noticia (mismo grupo o mismo
     titular). Devuelve cuántas filas cambiaron."""
-    limpias = [(str(r.get('contiene') or '').strip(), str(r.get('subtema') or '').strip())
+    limpias = [(str(r.get('contiene') or '').strip(), str(r.get('subtema') or '').strip(), r)
                for r in (reglas or []) if isinstance(r, dict)]
-    limpias = [(c, s_) for c, s_ in limpias if c and s_]
+    limpias = [(c, s_, r) for c, s_, r in limpias if c and s_]
     if not limpias:
         return 0
     destino: Dict[int, str] = {}
@@ -8414,8 +8432,8 @@ def garantizar_subtemas_fijos_filas(rows: List[dict], km: dict, reglas,
             continue
         texto = _texto_fijo_fila(row, km)
         actual = str(row.get('Subtema_IA') or '')
-        for contiene, subtema in limpias:
-            if _frase_contigua(contiene, texto) or _frase_contigua(contiene, actual):
+        for contiene, subtema, regla in limpias:
+            if regla_fija_aplica(regla, texto, actual, [_titulo_fila(row, km)]):
                 destino[i] = subtema
                 break
     if not destino:
@@ -8892,7 +8910,7 @@ def aplicar_subtemas_fijos(grupos, etiquetas, reglas, estricta=False):
         contiene = str(r.get("contiene") or "").strip()
         subtema = str(r.get("subtema") or "").strip()
         if contiene and subtema:
-            limpias.append((contiene, subtema))
+            limpias.append((contiene, subtema, r))
     if not limpias or not grupos:
         return 0
     cambios = 0
@@ -8910,9 +8928,11 @@ def aplicar_subtemas_fijos(grupos, etiquetas, reglas, estricta=False):
         tallos = {raiz(w) for w in words(texto)}
         titulos = [str(g.get("titulo") or "")] + [str(t) for t in (g.get("titulos_alt") or [])]
         actual = str(etiquetas[gid].get("sub_tema") or "")
-        for contiene, subtema in limpias:
+        for contiene, subtema, regla in limpias:
             pide = {raiz(w) for w in words(contiene)}
-            if estricta:
+            if regla.get('modo'):
+                aplica = regla_fija_aplica(regla, texto, actual, titulos)
+            elif estricta:
                 aplica = (any(_frase_contigua(contiene, t) for t in titulos)
                           or _frase_contigua(contiene, texto)
                           or _frase_contigua(contiene, actual)
@@ -8935,9 +8955,9 @@ def aplicar_subtemas_fijos_final(rows, ajustes_subtema, km, reglas):
     (fidelidad, anti-copia, unificación) lo haya cambiado. Devuelve el dict
     de ajustes actualizado."""
     ajustes = dict(ajustes_subtema or {})
-    limpias = [(str(r.get('contiene') or '').strip(), str(r.get('subtema') or '').strip())
+    limpias = [(str(r.get('contiene') or '').strip(), str(r.get('subtema') or '').strip(), r)
                for r in (reglas or []) if isinstance(r, dict)]
-    limpias = [(c, s_) for c, s_ in limpias if c and s_]
+    limpias = [(c, s_, r) for c, s_, r in limpias if c and s_]
     if not limpias:
         return ajustes
     for i, row in enumerate(rows):
@@ -8945,8 +8965,8 @@ def aplicar_subtemas_fijos_final(rows, ajustes_subtema, km, reglas):
             continue
         texto = ' '.join([_titulo_fila(row, km), str(row.get('Resumen - Aclaracion') or ''),
                           str(row.get('CuerpoEs') or ''), _texto_fila(row, km)])
-        for contiene, subtema in limpias:
-            if _frase_contigua(contiene, texto):
+        for contiene, subtema, regla in limpias:
+            if regla_fija_aplica(regla, texto, titulos=[_titulo_fila(row, km)]):
                 ajustes[i] = subtema
                 break
     return ajustes
@@ -8964,7 +8984,8 @@ def _etiquetar_con_haiku(cfg: dict, grupos: List[dict], candidatos_tax: Sequence
     import motor_haiku
     criterio_texto = (cfg.get('criterio_texto') or '').strip()         or str(CRITERIOS_TONO.get(cfg.get('criterio') or '', '') or '')
     items = [{'id': str(g['grupo']), 'titulo': g.get('titulo') or '',
-              'contexto': g.get('contexto_marca') or g.get('contexto') or g.get('texto') or ''}
+              'contexto': g.get('contexto_modelo') or g.get('contexto_marca') or g.get('contexto')
+              or g.get('texto') or ''}
              for g in grupos]
     # Memoria del cliente: las noticias ya clasificadas con esta misma
     # configuración entran resueltas y no se envían al agente.
@@ -8973,7 +8994,8 @@ def _etiquetar_con_haiku(cfg: dict, grupos: List[dict], candidatos_tax: Sequence
         if previa:
             it['previa'] = previa
     res = motor_haiku.clasificar_con_haiku(
-        items, cfg.get('brand') or '', cfg.get('aliases') or [], cfg.get('voceros') or [],
+        items, cfg.get('brand') or '', (cfg.get('aliases') or []) + (cfg.get('relacionados') or []),
+        cfg.get('voceros') or [],
         criterio_texto=criterio_texto, incluir_tema=incluir_tema,
         taxonomia=list(candidatos_tax or []) or None, progreso_cb=progreso,
         guia_subtema=cfg.get('guia_subtema') or '',
@@ -8981,7 +9003,8 @@ def _etiquetar_con_haiku(cfg: dict, grupos: List[dict], candidatos_tax: Sequence
         tono_pkl=cfg.get('columnas_ia') == 'subtema' or bool(cfg.get('_tono_pkl')),
         auditor_tono=False, paralelo=int(cfg.get('paralelo') or 0),
         rotulos_permitidos=[str((r or {}).get('subtema') or '')
-                            for r in (cfg.get('subtemas_fijos') or []) if isinstance(r, dict)])
+                            for r in ((cfg.get('subtemas_fijos') or [])
+                                      + (cfg.get('rotulos_fijos') or [])) if isinstance(r, dict)])
     if res.get('error') and not res.get('etiquetas'):
         raise RuntimeError('El motor Claude Haiku falló: %s' % res['error'])
     etiquetas: Dict[int, dict] = {}
@@ -9436,8 +9459,8 @@ def unificar_por_noticia(rows: List[dict], mapa: Dict[int, int],
                          brand: str = '', aliases: Sequence[str] = (),
                          voceros: Sequence[str] = (),
                          incluir_tema: bool = True, preservar_tema: bool = False,
-                         estricta: bool = True, rotulos_compartidos: Sequence[str] = ()
-                         ) -> Dict[str, int]:
+                         estricta: bool = True, rotulos_compartidos: Sequence[str] = (),
+                         tono_por_nota: bool = False) -> Dict[str, int]:
     """Pase final v4.72 (ver bloque). Trabaja sobre Subtema_IA, Tono_IA,
     Tema_IA y TIPO de las filas ya volcadas. Devuelve estadísticas."""
     stats = {'noticias': 0, 'noticias_multifila': 0, 'subtema': 0, 'tono': 0, 'tema': 0,
@@ -9608,8 +9631,8 @@ def unificar_por_noticia(rows: List[dict], mapa: Dict[int, int],
     for n, miembros in enumerate(noticias):
         for i in miembros:
             k = nz(str(rows[i].get('Subtema_IA') or ''))
-            if not k:
-                continue
+            if not k or tono_por_nota:
+                continue        # v4.95: el subtema es el hecho; el tono va por noticia
             if k in primero:
                 ra, rb = find(n), find(primero[k])
                 if ra != rb:
@@ -9619,6 +9642,10 @@ def unificar_por_noticia(rows: List[dict], mapa: Dict[int, int],
     comp = defaultdict(list)
     for n in range(len(noticias)):
         comp[find(n)].extend(noticias[n])
+    if tono_por_nota:
+        # Solo votan juntas las notas que dicen lo mismo de la marca.
+        partes = [p for ms in comp.values() for p in bloques_mismo_pasaje(rows, ms, mapa, km)]
+        comp = dict(enumerate(partes))
     for miembros in comp.values():
         votos = Counter(rows[i].get('Tono_IA') for i in miembros if rows[i].get('Tono_IA') in TONOS)
         if len(votos) > 1:
@@ -9752,7 +9779,8 @@ def _para_revisar_y_memoria(rows, grupos, km, cfg, brand, aliases, info_haiku, i
 
 
 def guarda_final_forma_subtema(rows: List[dict], km: dict,
-                               originales: Optional[Dict[int, str]] = None) -> dict:
+                               originales: Optional[Dict[int, str]] = None,
+                               protegidos: Sequence[str] = ()) -> dict:
     """Clausifier (modo Haiku): guarda FINAL sobre las filas volcadas. Ningún
     Subtema_IA empieza con verbo ni copia el título. Intenta la reparación
     determinista de forma de Grill (sin inventar palabras); lo que no se
@@ -9765,6 +9793,7 @@ def guarda_final_forma_subtema(rows: List[dict], km: dict,
                                              'extracto literal del título'))
 
     reparados, sobrevivientes = 0, []
+    protegidos = {nz(p) for p in protegidos}
     cache: Dict[Tuple[str, str], str] = {}
     # Títulos de las filas que comparten cada subtema: un rótulo tampoco
     # puede ser el recorte del titular de OTRA fila del mismo subtema.
@@ -9774,7 +9803,7 @@ def guarda_final_forma_subtema(rows: List[dict], km: dict,
             titulos_por_sub[str(row.get('Subtema_IA') or '').strip()].append(_titulo_fila(row, km))
     for i, row in enumerate(rows):
         s = str(row.get('Subtema_IA') or '').strip()
-        if row.get('is_duplicate') or not s or s == '-':
+        if row.get('is_duplicate') or not s or s == '-' or nz(s) in protegidos:
             continue
         tit = _titulo_fila(row, km)
         otros = [t for t in titulos_por_sub.get(s, []) if t != tit]
@@ -9829,6 +9858,12 @@ def enrich_rows_with_ai(
         'criterio_texto': (extra.get('criterio_texto') or '').strip(),
         'guia_subtema': (extra.get('guia_subtema') or '').strip(),
         'subtemas_fijos': extra.get('subtemas_fijos') or [],
+        # v4.95 (precision_marca.py): precisión de tono y subtema.
+        'relacionados': [str(x) for x in (extra.get('terminos_relacionados') or [])],
+        'rotulos_fijos': extra.get('rotulos_fijos') or [],
+        'tono_por_lectura': bool(extra.get('tono_por_lectura', True)),
+        'consolidar_hechos': bool(extra.get('consolidar_hechos', True)),
+        'detectar_foto_relacionado': bool(extra.get('detectar_foto_relacionado', False)),
         'clasificar_tipo_genero': bool(extra.get('clasificar_tipo_genero')),
         'tono_distrito_positivo': bool(extra.get('tono_distrito_positivo')),
         'agrupacion_estricta': bool(extra.get('agrupacion_estricta')),
@@ -9852,6 +9887,19 @@ def enrich_rows_with_ai(
         'base_url': extra.get('base_url') or BASE_URL_DEFECTO,
         'timeout': int(extra.get('timeout', 120)),
     }
+    if extra.get('ejemplos'):
+        # Casos ya revisados del cliente: llegan al clasificador, al auditor
+        # y al evaluador con el criterio de tono.
+        cfg['criterio_texto'] = '\n'.join(
+            [cfg['criterio_texto'] or str(CRITERIOS_TONO.get(cfg['criterio'], '') or ''),
+             'EJEMPLOS YA REVISADOS DE ESTE CLIENTE (fragmento -> tono / subtema: motivo). Compara cada '
+             'nota con el más parecido:'] + ['- %s' % x for x in extra['ejemplos']])
+    cfg['guia_subtema'] = '\n'.join(
+        x for x in (cfg['guia_subtema'], cfg['guia_subtema'] and REGLA_HECHOS,
+                    guia_rotulos(cfg['rotulos_fijos'])) if x)
+    # Marca + alias + entidades que cuentan como la marca (adscritas).
+    alias_ctx = list(aliases or []) + cfg['relacionados']
+    terminos_marca = [brand] + alias_ctx + cfg['voceros']
     modo_tax = extra.get('taxonomia')
     candidatos_tax: List[str] = []
     if isinstance(modo_tax, dict):
@@ -9915,7 +9963,7 @@ def enrich_rows_with_ai(
             row['Contexto analizado'] = '-'
         else:
             ctx = _contexto_exacto_marca(
-                _texto_fila(row, km), _titulo_fila(row, km), brand, aliases,
+                _texto_fila(row, km), _titulo_fila(row, km), brand, alias_ctx,
                 voceros=cfg.get('voceros') or [],
                 tipo_medio=str(row.get(km.get('tipodemedio', 'Tipo de Medio'), '')
                                or ''))
@@ -9924,7 +9972,7 @@ def enrich_rows_with_ai(
             # texto derivado es corto (<=60 palabras o <=370 caracteres).
             row['Contexto analizado'] = _contexto_con_titulo_y_extension(
                 ctx, _titulo_fila(row, km), _texto_fila(row, km),
-                brand, aliases, cfg.get('voceros') or [])
+                brand, alias_ctx, cfg.get('voceros') or [])
     _ULTIMO_RESUMEN['contexto_cuerpo_menor_403'] = CONTEXTO_CUERPO_CORTO['filas']
 
     _etapa('Contexto de la marca')
@@ -9951,6 +9999,10 @@ def enrich_rows_with_ai(
     for g in grupos:
         contexto = [str(rows[i].get('Contexto analizado') or '') for i in g.get('idxs', [])]
         g['contexto_marca'] = '\n\n'.join(dict.fromkeys(x for x in contexto if x and x != '-'))[:12000]
+        # v4.95: el modelo ve todas las menciones de la marca, no solo las
+        # pocas oraciones de la columna Contexto analizado.
+        g['contexto_modelo'] = contexto_para_modelo(
+            g['contexto_marca'], g.get('texto') or '', terminos_marca)
     _multi = [g for g in grupos if len(g.get('idxs') or []) > 1]
     _en_multi = sum(len(g['idxs']) for g in _multi)
     progreso(75, 'Agrupación lista: %d notas → %d noticias distintas (%d grupos reúnen %d notas '
@@ -9974,6 +10026,7 @@ def enrich_rows_with_ai(
         _mem_huella = memoria_cliente.huella({
             'brand': brand, 'aliases': sorted(aliases or []), 'voceros': cfg.get('voceros'),
             'criterio': (cfg.get('criterio_texto') or cfg.get('criterio')),
+            'relacionados': cfg['relacionados'],
             'guia': cfg.get('guia_subtema'), 'fijos': cfg.get('subtemas_fijos'),
             'tema': bool(incluir_tema and theme_model is None), 'temas': candidatos_tax,
             'tono_pkl': tone_model is not None, 'tema_pkl': theme_model is not None,
@@ -10004,6 +10057,14 @@ def enrich_rows_with_ai(
     # Auditor de tono en un hilo aparte, a la vez que el evaluador de
     # agrupación: los dos esperan respuestas del modelo y no dependen entre sí.
     _aud_futuro = _aud_pool = None
+    _rotulo_fijo = grupos_con_rotulo_fijo(etiquetas, cfg['rotulos_fijos'])
+    # v4.95: donde las reglas por palabras clave darían otro tono, la nota va
+    # al auditor; las reglas ya no pisan la lectura del modelo.
+    _alarmas: Dict[int, str] = {}
+    if cfg['tono_por_lectura'] and cfg['auditor_tono'] and tone_model is None:
+        _alarmas = {g: t for g, t in sugerencias_tono(grupos, etiquetas, cfg).items()
+                    if g not in _rotulo_fijo}
+    cfg['_alarmas_tono'] = _alarmas
     if haiku and cfg.get('auditor_tono', True) and tone_model is None \
             and info_haiku.get('corrida') is not None:
         import motor_haiku as _mha
@@ -10011,8 +10072,9 @@ def enrich_rows_with_ai(
                      or str(CRITERIOS_TONO.get(cfg.get('criterio') or '', '') or ''))
         _aud_pool = ThreadPoolExecutor(max_workers=1)
         _aud_futuro = _aud_pool.submit(
-            _mha.auditar_tono, brand, list(aliases or []), cfg.get('voceros') or [], _crit_aud,
-            corrida=info_haiku['corrida'], silencioso=True)
+            _mha.auditar_tono, brand, list(alias_ctx), cfg.get('voceros') or [], _crit_aud,
+            corrida=info_haiku['corrida'], silencioso=True,
+            alarmas={str(g): motivo_alarma(t) for g, t in _alarmas.items()})
     # v4.86: con OpenAI Luna, el mismo auditor de tono (prompt de Haiku),
     # también a la vez que el evaluador; los cambios se aplican después.
     _aud_luna = None
@@ -10021,6 +10083,8 @@ def enrich_rows_with_ai(
         _aud_pool = ThreadPoolExecutor(max_workers=1)
         _aud_luna = _aud_pool.submit(auditar_tono_luna, cfg, grupos,
                                      {k: dict(v) for k, v in etiquetas.items()}, uso, workers)
+    _lectura = cfg['tono_por_lectura'] and tone_model is None \
+        and (_aud_futuro is not None or _aud_luna is not None)
     # Clausifier 2026-11-08: agente evaluador de agrupación (modo Haiku).
     # Grupos candidatos por Título / Resumen / texto / Contexto analizado
     # parecidos (rapidfuzz); el agente decide agrupar o separar ANTES de las
@@ -10038,7 +10102,7 @@ def enrich_rows_with_ai(
         _cands = _ev.construir_candidatos(rows, mapa, km, umbral_titulo, umbral_cuerpo)
         _eval_dec = _ev.evaluar(
             _cands, rows, mapa, etiquetas, km,
-            cliente={'brand': brand, 'aliases': list(aliases or []),
+            cliente={'brand': brand, 'aliases': list(alias_ctx),
                      'voceros': cfg.get('voceros') or [],
                      'criterio_texto': ((cfg.get('criterio_texto') or '').strip()
                                         or str(CRITERIOS_TONO.get(cfg.get('criterio') or '', '') or ''))},
@@ -10076,8 +10140,59 @@ def enrich_rows_with_ai(
             _e_aud['tono'] = _c['a']
             _e_aud['rol'] = _c['rol']
         _ULTIMO_RESUMEN['auditor_tono_luna'] = _aud
+    if _lectura:
+        # Las notas señaladas que el auditor no alcanzó a leer quedan con lo
+        # que dice la regla, como antes.
+        _leidas = {str(x) for x in (_aud.get('auditados') or [])}
+        _por_regla = [g for g, t in _alarmas.items() if str(g) not in _leidas]
+        for _g in _por_regla:
+            etiquetas[_g]['tono'] = _alarmas[_g]
+        _ULTIMO_RESUMEN['tono_por_lectura'] = {
+            'alarmas': len(_alarmas), 'releidas': len(_alarmas) - len(_por_regla),
+            'por_regla': len(_por_regla)}
+    else:
+        _ULTIMO_RESUMEN.pop('tono_por_lectura', None)
     if _eval_dec:
-        _eval_estado = _ev.aplicar_inicial(_eval_dec, _cands, mapa, etiquetas)
+        _eval_estado = _ev.aplicar_inicial(_eval_dec, _cands, mapa, etiquetas, con_tono=not _lectura)
+    # v4.95: un hecho = un subtema, aunque cambien el titular, el texto o el
+    # agente que lo leyó. También con Haiku y con agrupación estricta.
+    _hechos: Dict[int, str] = {}
+    # La memoria guarda el subtema final: si no hay notas nuevas, ya están unidas.
+    _todo_en_memoria = haiku and int(info_haiku.get('reutilizadas') or 0) >= len(grupos)
+    _ULTIMO_RESUMEN.pop('hechos_consolidados', None)
+    if cfg['consolidar_hechos'] and cfg['columnas_ia'] != 'tono' \
+            and not _todo_en_memoria \
+            and (info_haiku.get('etiquetas') if haiku else (cfg.get('api_key') or '').strip()):
+        progreso(77, 'Paso 4 de 5 · Un subtema por hecho: buscando notas del mismo hecho contadas '
+                     'con otras palabras…')
+        if haiku:
+            import motor_haiku as _mhc
+            _mhc.CONSULTAS.clear()
+            _consulta = _mhc.consulta_simple
+        else:
+            def _consulta(_s, _u):
+                return llamar_llm(cfg, [{'role': 'system', 'content': _s},
+                                        {'role': 'user', 'content': _u}], max_tokens=6000, uso=uso)
+        _sep = [frozenset((mapa.get(a), mapa.get(b))) for a, b in
+                (tuple(p) for p in (_eval_estado.get('pares') or ()) if len(p) == 2)
+                if mapa.get(a) != mapa.get(b)]
+        _hechos = consolidar_hechos(cfg, grupos, etiquetas, _consulta, separados=_sep,
+                                    omitir=_rotulo_fijo, workers=workers)
+        for _d in _eval_dec:
+            _canon = {_hechos.get(mapa.get(u)) for u in _d['agrupar']}
+            if _d['agrupar'] and len(_canon) == 1 and None not in _canon:
+                _d['subtema_final'] = _canon.pop()
+        for _u in list(_eval_estado.get('propios') or {}):
+            if mapa.get(_u) in _hechos:
+                _eval_estado['propios'][_u] = _hechos[mapa[_u]]
+        _ULTIMO_RESUMEN['hechos_consolidados'] = {'hechos': len(set(_hechos.values())),
+                                                  'grupos': len(_hechos)}
+        if haiku:
+            info_haiku['costo_usd'] = round(float(info_haiku.get('costo_usd') or 0.0)
+                                            + sum(_mhc.CONSULTAS), 6)
+    # Rótulos escritos por el modelo: los pases deterministas que siguen
+    # pueden unir noticias, pero no cambiarlos por un recorte del texto.
+    _del_modelo = {gid: (e or {}).get('sub_tema') or '' for gid, e in etiquetas.items()}
     _etapa('Evaluador de agrupación y auditor de tono'
            if (haiku or _luna_eval or _luna_aud) else 'Preparación')
     # Subtema que el etiquetador le dio a cada grupo, antes de las
@@ -10137,7 +10252,9 @@ def enrich_rows_with_ai(
 
     # Con PKL de tono el modelo del cliente es la autoridad: no se aplica la
     # guarda LLM (degradar Negativo / subir a Positivo) porque pisaría el PKL.
-    if tone_model is None:
+    # v4.95: con lectura + auditor tampoco: esas reglas ya entraron como
+    # alarmas del auditor, y el tono es de cada nota, no del subtema.
+    if tone_model is None and not _lectura:
         # El voto por hecho corre ANTES que las guardas deterministas: las
         # reglas de criterio del cliente (guarda positiva, tragedia, crítica
         # con respuesta...) tienen la última palabra y el voto no puede
@@ -10281,7 +10398,7 @@ def enrich_rows_with_ai(
     # v1.12/v1.8 (2026-10-31): decretos sin crítica = Neutro. Corre al
     # final, después de toda canonización de tono, para que ningún voto
     # posterior lo devuelva a Negativo. Solo toca el tono, no el subtema.
-    _bajados_decreto = aplicar_regla_decreto(grupos, etiquetas)
+    _bajados_decreto = [] if _lectura else aplicar_regla_decreto(grupos, etiquetas)
     if _bajados_decreto:
         _ULTIMO_RESUMEN['tono_decreto_neutralizado'] = _bajados_decreto
 
@@ -10290,7 +10407,7 @@ def enrich_rows_with_ai(
     # final ya pasaron, así que nadie lo revierte; la fidelidad final
     # solo toca el subtema.
     _distrito = []
-    if cfg.get('tono_distrito_positivo'):
+    if cfg.get('tono_distrito_positivo') and not _lectura:
         _distrito = aplicar_regla_distrito(
             grupos, etiquetas, brand, aliases,
             voceros=cfg.get('voceros') or [])
@@ -10303,18 +10420,18 @@ def enrich_rows_with_ai(
     # v1.27 Defensoría: tono de las Alertas Tempranas (ver
     # aplicar_regla_alerta_temprana). Antes del homónimo extranjero, para
     # que la alerta de una Defensoría de otro país siga bajando a Neutro.
-    if cfg.get('tono_labor_positiva'):
+    if cfg.get('tono_labor_positiva') and not _lectura:
         _labor = aplicar_regla_labor_positiva(
             grupos, etiquetas, brand, aliases, voceros=cfg.get('voceros') or [])
         if _labor:
             _ULTIMO_RESUMEN['tono_labor_positiva'] = _labor
-    if cfg.get('tono_alertas_tempranas'):
+    if cfg.get('tono_alertas_tempranas') and not _lectura:
         _alertas = aplicar_regla_alerta_temprana(
             grupos, etiquetas, brand, aliases, voceros=cfg.get('voceros') or [])
         if _alertas:
             _ULTIMO_RESUMEN['tono_alertas_tempranas'] = _alertas
 
-    _bajados_homonimo = aplicar_regla_homonimo_extranjero(
+    _bajados_homonimo = 0 if _lectura else aplicar_regla_homonimo_extranjero(
         grupos, etiquetas, brand, aliases, voceros=cfg.get('voceros') or [])
     if _bajados_homonimo:
         _ULTIMO_RESUMEN['tono_homonimo_extranjero'] = _bajados_homonimo
@@ -10368,7 +10485,7 @@ def enrich_rows_with_ai(
     # posterior vuelve a separar subtema ni tono.
     ajustes_fieles, _coh_sub, _coh_tono = garantizar_coherencia_hecho(
         rows, mapa, etiquetas, ajustes_fieles, km, brand=brand, aliases=aliases,
-        voceros=cfg.get('voceros') or [])
+        voceros=cfg.get('voceros') or [], tono_por_nota=_lectura)
     if _coh_sub:
         _ULTIMO_RESUMEN['coherencia_subtema_por_hecho'] = _coh_sub
     if _coh_tono:
@@ -10404,7 +10521,7 @@ def enrich_rows_with_ai(
         preservar_tema=(theme_model is not None) and incluir_tema,
         estricta=bool(cfg.get('agrupacion_estricta')) and not cfg.get('guia_subtema'),
         rotulos_compartidos=[(r or {}).get('subtema') for r in (cfg.get('subtemas_fijos') or [])
-                             if isinstance(r, dict)])
+                             if isinstance(r, dict)], tono_por_nota=_lectura)
     _ULTIMO_RESUMEN['unificacion_por_noticia'] = _por_noticia
     # v1.32: variantes del mismo rótulo que quedaron separadas tras los pases
     # finales (antes del evaluador, que conserva sus «separar»).
@@ -10422,18 +10539,29 @@ def enrich_rows_with_ai(
                          if isinstance(r, dict)])
     if _misma:
         _ULTIMO_RESUMEN['subtemas_misma_nota_unidos'] = _misma
+    _ULTIMO_RESUMEN['rotulos_restituidos'] = restituir_rotulos(
+        rows, mapa, km, _del_modelo, _hechos,
+        noticias_por_evidencia(rows, mapa, {}, km, brand, aliases, cfg.get('voceros') or []),
+        brand=brand, aliases=aliases)
+    _protegidos = [s for s in set(_del_modelo.values()) if rotulo_valido(s)]
     if _eval_dec:
         # Clausifier: las decisiones del evaluador mandan sobre todas las
         # unificaciones deterministas anteriores (por grupo y por fila).
         _ULTIMO_RESUMEN['evaluador_agrupacion']['cumplimiento'] = _ev.hacer_cumplir(
-            _eval_dec, _eval_estado, rows, mapa)
+            _eval_dec, _eval_estado, rows, mapa, con_tono=not _lectura)
     if haiku:
         # Clausifier: guarda final de forma del subtema (modo Haiku).
         _ULTIMO_RESUMEN['subtemas_forma_final'] = guarda_final_forma_subtema(
-            rows, km, {i: (etiquetas.get(g) or {}).get('sub_tema') or '' for i, g in mapa.items() if g})
+            rows, km, {i: (etiquetas.get(g) or {}).get('sub_tema') or '' for i, g in mapa.items() if g},
+            protegidos=_protegidos)
 
     # v1.32: garantía ÚLTIMA de los subtemas fijos del perfil (alertas
     # tempranas), después del evaluador y de la guarda de forma.
+    for _i, _g in mapa.items():
+        if _g in _rotulo_fijo and not rows[_i].get('is_duplicate'):
+            rows[_i]['Subtema_IA'] = _rotulo_fijo[_g]['subtema']
+            if _rotulo_fijo[_g].get('tono') and tone_model is None:
+                rows[_i]['Tono_IA'] = _rotulo_fijo[_g]['tono']
     _fijos_fin = garantizar_subtemas_fijos_filas(rows, km, cfg.get('subtemas_fijos'), mapa=mapa)
     if _fijos_fin:
         _ULTIMO_RESUMEN['subtemas_fijos_garantia_final'] = _fijos_fin
@@ -10453,9 +10581,15 @@ def enrich_rows_with_ai(
     # v4.88 (regla del usuario): ningún subtema con comas ni empezando con
     # verbo, número o guion. Último pase sobre lo que se exporta.
     _ULTIMO_RESUMEN.pop('subtemas_forma_absoluta', None)
-    _abs = garantizar_forma_subtemas(rows, km, cfg.get('subtemas_fijos'))
+    _abs = garantizar_forma_subtemas(rows, km, [
+        (r or {}).get('subtema') for r in cfg['subtemas_fijos'] + cfg['rotulos_fijos']
+        if isinstance(r, dict)])
     if _abs:
         _ULTIMO_RESUMEN['subtemas_forma_absoluta'] = _abs
+    _ULTIMO_RESUMEN.pop('foto_relacionado', None)
+    if cfg['detectar_foto_relacionado']:
+        _ULTIMO_RESUMEN['foto_relacionado'] = aplicar_tipo_mencion(
+            rows, km, terminos_marca, con_tema=incluir_tema and theme_model is None)
     # v4.89 (regla del usuario): con los subtemas ya definitivos, el mismo
     # subtema lleva el mismo tema, también con PKL de tema.
     _ULTIMO_RESUMEN.pop('tema_unificado_por_subtema', None)
