@@ -46,9 +46,9 @@ import requests
 from coherencia_texto import expandir_voceros, matriz_similitud, texto_noticia, tokens_marca
 from precision_marca import (  # v4.95 (importa este módulo de forma perezosa)
     REGLA_HECHOS,
-    TOPE_CONTEXTO_MODELO, aplicar_tipo_mencion, bloques_mismo_pasaje, consolidar_hechos, contexto_para_modelo,
+    TOPE_CONTEXTO_MODELO, aplicar_reglas_menciones, aplicar_tipo_mencion, bloques_mismo_pasaje, consolidar_hechos, contexto_para_modelo,
     grupos_con_rotulo_fijo, guia_rotulos, motivo_alarma, regla_fija_aplica, restituir_rotulos,
-    rotulo_valido, sugerencias_tono)
+    rotulo_valido, senales_tono, sugerencias_tono)
 from catalogo_tono_tema import (
     CRITERIOS_TONO, CUBO_PROHIBIDO, EJEMPLOS, EJEMPLOS_SECTOR, EJEMPLOS_TEMA, MAX_PAL, META_CUBO,
     MIN_PAL, REGLAS_SUBTEMA, REGLAS_TEMA, TEMA_MAX_PAL, TEMA_MIN_PAL, TEMAS_EJEMPLO_BUENOS,
@@ -497,7 +497,7 @@ MODELO_DEFECTO = "gpt-6-luna"
 # v4.53: sello del analizador. El encabezado de la app lo muestra junto a
 # APP_VERSION; si el despliegue muestra un sello distinto (o "sin-sello"),
 # el contenedor NO corre este archivo aunque el encabezado diga otra versión.
-ANALYZER_BUILD = "v4.95-tono-marca-hecho"  # v4.95: la lectura manda en el tono y un subtema por hecho (v4.89: fusión por cuerpo, agrupación PKL, cachés, tema por subtema y lugares; v4.88: forma del subtema)
+ANALYZER_BUILD = "v4.96-neutros-releidos"  # v4.96: los Neutros con señales se releen y reglas por empresa; v4.95: la lectura manda en el tono y un subtema por hecho (v4.89: fusión por cuerpo, agrupación PKL, cachés, tema por subtema y lugares; v4.88: forma del subtema)
 # v4.53: solo cambia el sello (la lógica del analizador no se toca en esta versión;
 # el cambio es de interfaz).
 JEV_URL_DEFECTO = "https://api.typesafe.ai/v1/systemone"
@@ -2755,6 +2755,9 @@ def candidatos_tono_luna(cfg: dict, grupos: Sequence[dict], etiquetas: Dict[int,
         motivos, peso = [], 0
         if g['grupo'] in alarmas:
             motivos.append(motivo_alarma(alarmas[g['grupo']]))
+            peso = 3
+        if g['grupo'] in (cfg.get('_senales_tono') or {}):
+            motivos.append(cfg['_senales_tono'][g['grupo']])
             peso = 3
         if g['grupo'] in dudosos:
             motivos.append('el rol y el tono no coincidían')
@@ -9863,6 +9866,7 @@ def enrich_rows_with_ai(
         'rotulos_fijos': extra.get('rotulos_fijos') or [],
         'tono_por_lectura': bool(extra.get('tono_por_lectura', True)),
         'consolidar_hechos': bool(extra.get('consolidar_hechos', True)),
+        'reglas_menciones': extra.get('reglas_menciones') or [],
         'detectar_foto_relacionado': bool(extra.get('detectar_foto_relacionado', False)),
         'clasificar_tipo_genero': bool(extra.get('clasificar_tipo_genero')),
         'tono_distrito_positivo': bool(extra.get('tono_distrito_positivo')),
@@ -10002,7 +10006,8 @@ def enrich_rows_with_ai(
         # v4.95: el modelo ve todas las menciones de la marca, no solo las
         # pocas oraciones de la columna Contexto analizado.
         g['contexto_modelo'] = contexto_para_modelo(
-            g['contexto_marca'], g.get('texto') or '', terminos_marca)
+            g['contexto_marca'], g.get('texto') or '', terminos_marca,
+            primero=[x for r in cfg['reglas_menciones'] for x in (r.get('exige') or [])])
     _multi = [g for g in grupos if len(g.get('idxs') or []) > 1]
     _en_multi = sum(len(g['idxs']) for g in _multi)
     progreso(75, 'Agrupación lista: %d notas → %d noticias distintas (%d grupos reúnen %d notas '
@@ -10065,6 +10070,21 @@ def enrich_rows_with_ai(
         _alarmas = {g: t for g, t in sugerencias_tono(grupos, etiquetas, cfg).items()
                     if g not in _rotulo_fijo}
     cfg['_alarmas_tono'] = _alarmas
+    # v4.96: señales junto a la marca (reconocimiento, atención, resultado
+    # propio, acusación sin respuesta). Solo piden la relectura: si el auditor
+    # no responde, el tono queda como estaba.
+    _senales: Dict[int, str] = {}
+    if cfg['tono_por_lectura'] and cfg['auditor_tono'] and tone_model is None:
+        for g in grupos:
+            _t = (etiquetas.get(g['grupo']) or {}).get('tono')
+            if _t in TONOS and g['grupo'] not in _rotulo_fijo:
+                _m = senales_tono(
+                    [g.get('titulo') or '', g.get('contexto_modelo') or '', g.get('texto') or ''],
+                    terminos_marca, _t)
+                if _m:
+                    _senales[g['grupo']] = _m
+    cfg['_senales_tono'] = _senales
+    _ULTIMO_RESUMEN['senales_tono'] = len(_senales)
     if haiku and cfg.get('auditor_tono', True) and tone_model is None \
             and info_haiku.get('corrida') is not None:
         import motor_haiku as _mha
@@ -10074,7 +10094,9 @@ def enrich_rows_with_ai(
         _aud_futuro = _aud_pool.submit(
             _mha.auditar_tono, brand, list(alias_ctx), cfg.get('voceros') or [], _crit_aud,
             corrida=info_haiku['corrida'], silencioso=True,
-            alarmas={str(g): motivo_alarma(t) for g, t in _alarmas.items()})
+            alarmas={str(g): '; '.join(x for x in (
+                _alarmas.get(g) and motivo_alarma(_alarmas[g]), _senales.get(g)) if x)
+                for g in {**_alarmas, **_senales}})
     # v4.86: con OpenAI Luna, el mismo auditor de tono (prompt de Haiku),
     # también a la vez que el evaluador; los cambios se aplican después.
     _aud_luna = None
@@ -10590,6 +10612,11 @@ def enrich_rows_with_ai(
     if cfg['detectar_foto_relacionado']:
         _ULTIMO_RESUMEN['foto_relacionado'] = aplicar_tipo_mencion(
             rows, km, terminos_marca, con_tema=incluir_tema and theme_model is None)
+    _ULTIMO_RESUMEN.pop('reglas_menciones', None)
+    if cfg['reglas_menciones']:
+        _ULTIMO_RESUMEN['reglas_menciones'] = aplicar_reglas_menciones(
+            rows, km, cfg['reglas_menciones'], con_tono=cfg['columnas_ia'] != 'subtema',
+            con_tema=incluir_tema and theme_model is None)
     # v4.89 (regla del usuario): con los subtemas ya definitivos, el mismo
     # subtema lleva el mismo tema, también con PKL de tema.
     _ULTIMO_RESUMEN.pop('tema_unificado_por_subtema', None)

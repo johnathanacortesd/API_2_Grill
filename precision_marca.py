@@ -14,6 +14,12 @@ Lleva al motor el criterio de las skills de revisión (Defensoría, Secretaría)
    formado no termina reemplazado por un recorte del cuerpo.
 5. **Foto** y **Cont relacionado** (`tipo_mencion`): la marca solo aparece en
    un crédito de imagen o en el enlace a otra nota.
+
+v4.96 — Los Neutros también se releen: `senales_tono` manda al auditor las
+notas donde la marca podría recibir un reconocimiento, atender a alguien,
+mostrar un resultado propio o quedar acusada sin respuesta. Nunca cambia un
+tono por su cuenta. `aplicar_reglas_menciones` exige que la nota hable de la
+empresa de su «Menciones - Empresa» (perfil: `reglas_menciones`).
 """
 from __future__ import annotations
 
@@ -52,14 +58,18 @@ _DEPENDE = re.compile(
     r'^(?:"|«|“)?\s*(?:la entidad|el organismo|el ente|la instituci[oó]n|la funcionaria|el funcionario|'
     r'el mandatario|la administraci[oó]n|ella|adem[aá]s|tambi[eé]n|asimismo|as[ií] mismo|sin embargo|'
     r'no obstante|por su parte|en respuesta|al respecto)\b', re.I)
+# «…un reconocimiento a las entidades aliadas. Entre ellas estuvieron X y la marca.»
+_LISTA = re.compile(r'^\W*entre\s+(?:ellas|ellos|estas|estos|las|los)\b', re.I)
 
 
 def contexto_para_modelo(contexto: str, texto: str, terminos: Sequence[str],
-                         tope: int = TOPE_CONTEXTO_MODELO) -> str:
+                         tope: int = TOPE_CONTEXTO_MODELO, primero: Sequence[str] = ()) -> str:
     """Contexto analizado + TODAS las demás oraciones donde sale la marca (y
     la siguiente, si depende de ella). La columna «Contexto analizado» se
     corta a pocas oraciones: una crítica a la marca más abajo no llegaba al
-    modelo. Si no cabe todo, entran primero las que traen crítica."""
+    modelo. Si no cabe todo, entran primero las que traen crítica, luego las
+    que nombran a `primero` (la entidad exacta que se mide) y las que traen
+    una señal de tono."""
     az = _az()
     contexto = str(contexto or '').strip()
     pat = _patron(terminos)
@@ -72,12 +82,20 @@ def contexto_para_modelo(contexto: str, texto: str, terminos: Sequence[str],
         propia = bool(pat.search(az.nz(o)))
         sigue = k > 0 and _DEPENDE.match(o) and bool(pat.search(az.nz(ors[k - 1])))
         n = az.nz(o)
-        if (propia or sigue) and n and n not in ya:
+        anuncia = k + 1 < len(ors) and _LISTA.match(ors[k + 1]) and bool(pat.search(az.nz(ors[k + 1])))
+        if (propia or sigue or anuncia) and n and n not in ya:
             ya += ' ' + n
             extra.append((k, o))
     libre = tope - len(contexto)
     elegidas = []
-    for k, o in sorted(extra, key=lambda x: (not az.CRITICA_PAT.search(x[1]), x[0])):
+    foco = _patron(primero)
+
+    def _peso(x):
+        n = az.nz(x[1])
+        return (not az.CRITICA_PAT.search(x[1]), not (foco and foco.search(n)),
+                not any(p.search(n) for p in _SENALES_FAVOR), x[0])
+
+    for k, o in sorted(extra, key=_peso):
         if len(o) + 5 <= libre:
             elegidas.append((k, o))
             libre -= len(o) + 5
@@ -232,6 +250,115 @@ def sugerencias_tono(grupos: Sequence[dict], etiquetas: Dict[int, dict], cfg: di
 def motivo_alarma(tono: str) -> str:
     return ('una regla automática por palabras clave sugiere %s: puede estar equivocada; relee el '
             'contexto y decide por lo que la nota dice del cliente' % tono)
+
+
+# Sobre texto normalizado (sin tildes, en minúsculas). Solo sirven para pedir
+# otra lectura: aquí un falso positivo cuesta una fila más en el auditor.
+_RECONOCE = re.compile(r'\b(?:reconoci(?:do|da|dos|das|o|eron|miento|mientos)|galardon\w*|premi(?:o|os|ada|ado|adas|ados|aron)'
+                       r'|exalt\w+|homenaje\w*|distincion\w*|condecor\w+|elogi\w+|agradec\w+)\b')
+_ATIENDE = re.compile(r'\b(?:recibid|aceptad|acogid|atendid|salvad)[oa]s?\s+(?:en|por)\b|\bmejores manos\b'
+                      r'|\b(?:recibio|acepto|acogio|atendio|acompan(?:o|ara)|salvo)\s+(?:a|al|la|el)\b')
+_RESULTADO = re.compile(r'\b(?:inaugur\w+|ampli(?:o|ara|acion|aciones)|abri(?:o|ra)|lanz(?:o|ara)|estren(?:o|a|ara)'
+                        r'|en alianza con|acredit\w+|certific(?:o|ada|ado|acion))\b')
+_CARGO = (r'(?:gerente|director\w*|jef[ea]|president\w*|rector\w*|doctor\w*|medic\w*|especialista|vocer\w*'
+          r'|investigador\w*|lider)')
+_SENALES_FAVOR = (_RECONOCE, _ATIENDE, _RESULTADO)
+_ACUSA = re.compile(
+    r'\bno\s+(?:\w+\s+){0,2}?(?:aparec\w+|entreg\w+|inform\w+|respond\w+|explic\w+|atend\w+|adjunt\w+|report\w+)'
+    r'|\b(?:omiti\w+|omision\w*|ocult\w+|negligen\w+|se nego|nego la atencion|perdi(?:o|eron) (?:el|la|los|las)'
+    r'|mala atencion|guardo silencio|quejas?|reproch\w+)\b')
+
+
+def senales_tono(textos: Sequence[str], terminos: Sequence[str], tono: str) -> str:
+    """Motivo para releer una nota según lo que dice JUNTO a la marca, o ''.
+    Las listas («Entre ellas estuvieron…») se leen con la oración anterior y
+    las acusaciones, también con la siguiente («ese reporte no apareció…»)."""
+    az = _az()
+    pat = _patron(terminos)
+    if not pat:
+        return ''
+    motivos: List[str] = []
+
+    def _pon(m):
+        if m not in motivos:
+            motivos.append(m)
+
+    formas = pat.pattern
+    cargo = re.compile(_CARGO + r'\b[^.;]{0,90}?' + formas)
+    for texto in textos:
+        ors = [o for parte in str(texto or '').split('[…]') for o in _oraciones(parte)]
+        ns = [az.nz(o) for o in ors]
+        for k, n in enumerate(ns):
+            if not pat.search(n):
+                continue
+            if tono != 'Positivo':
+                junto = (ns[k - 1] + ' ' if k and _LISTA.match(ors[k]) else '') + n
+                if _RECONOCE.search(junto):
+                    _pon('la nota podría reconocer, premiar o agradecer al cliente: si el reconocimiento '
+                         'es para él, aunque lo comparta con otros, es logro (Positivo)')
+                if _ATIENDE.search(n):
+                    _pon('el cliente podría estar recibiendo o atendiendo a alguien: si resuelve el caso es '
+                         'gestion (Positivo); si solo es el lugar donde ocurrió algo, referencial')
+                if _RESULTADO.search(n) or cargo.search(n):
+                    _pon('la nota podría mostrar un resultado, servicio o vocero del cliente: si es suyo, es '
+                         'gestion o logro (Positivo), aunque ocupe poco espacio')
+            if tono != 'Negativo' and _ACUSA.search(n + ' ' + (ns[k + 1] if k + 1 < len(ns) else '')):
+                _pon('podría haber una acusación u omisión atribuida al cliente: si recae en él y la nota no '
+                     'trae su respuesta, es critica (Negativo); si recae en otro, referencial')
+    return '; '.join(motivos)
+
+
+# ─── reglas por «Menciones - Empresa» ─────────────────────────────────────
+
+def _reglas_validas(reglas) -> List[dict]:
+    return [r for r in reglas or [] if isinstance(r, dict) and r.get('empresa') and r.get('exige')]
+
+
+def cumple_regla_mencion(regla: dict, textos: Sequence[str]) -> bool:
+    """¿La nota habla de verdad de la empresa? Sí, si nombra algo de `exige`, o
+    si `nombre` sale en la misma oración que una palabra de `junto_a`."""
+    az = _az()
+    exige, nombre = _patron(regla.get('exige')), _patron(regla.get('nombre'))
+    junto, fuera = _patron(regla.get('junto_a')), _patron(regla.get('excluye'))
+    for texto in textos:
+        if exige and exige.search(az.nz(texto)):
+            return True
+        for o in _oraciones(texto) if nombre and junto else ():
+            n = az.nz(o)
+            n = fuera.sub(' ', n) if fuera else n
+            if nombre.search(n) and junto.search(n):
+                return True
+    return False
+
+
+def aplicar_reglas_menciones(rows: List[dict], km: dict, reglas: Sequence[dict],
+                             con_tono: bool = True, con_tema: bool = False) -> int:
+    """La fila cuya nota no habla de su empresa queda con el tono y el motivo
+    de la regla («No aplica» / «Sin mención a hospital»)."""
+    az = _az()
+    n = 0
+    col, col_res = km.get('menciones', 'Menciones - Empresa'), km.get('resumen', 'Resumen - Aclaracion')
+    for regla in _reglas_validas(reglas):
+        emp = az.nz(regla['empresa'])
+        for r in rows:
+            if r.get('is_duplicate') or emp not in az.nz(str(r.get(col) or r.get('Menciones - Empresa') or '')):
+                continue
+            resumen = str(r.get(col_res) or r.get('Resumen - Aclaracion') or '')
+            textos = [az._titulo_fila(r, km), resumen if resumen.strip(' -') else str(r.get('CuerpoEs') or '')]
+            if cumple_regla_mencion(regla, textos):
+                continue
+            todo = az.nz(' '.join(textos))
+            motivo = next((s for t, s in (regla.get('motivos') or {}).items() if az.nz(t) in todo),
+                          regla.get('subtema') or SUB_RELACIONADO)
+            if con_tono:
+                r['Tono_IA'] = regla.get('tono') or TONO_NO_APLICA
+            r['Subtema_IA'] = motivo
+            if con_tema:
+                r['Tema_IA'] = '-'
+            if str(r.get('TIPO') or '').strip(' -'):
+                r['TIPO'] = r['GÉNERO'] = '-'
+            n += 1
+    return n
 
 
 def bloques_mismo_pasaje(rows: Sequence[dict], filas: Sequence[int], mapa: Dict[int, int],
@@ -523,7 +650,8 @@ def unir_hechos_entre_lotes(rows: List[dict], lotes: Sequence[Sequence[int]], km
     for n, idxs in enumerate(lotes):
         for i in idxs:
             s = az.nz(str(rows[i].get('Subtema_IA') or ''))
-            if s not in fijos and not rows[i].get('is_duplicate'):
+            if s not in fijos and not rows[i].get('is_duplicate') \
+                    and rows[i].get('Tono_IA') != TONO_NO_APLICA:
                 por_marca[str(rows[i].get(col_marca) or '')][s].append(i)
                 en_lotes[(str(rows[i].get(col_marca) or ''), s)].add(n)
     for marca, clases in por_marca.items():
