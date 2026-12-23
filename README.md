@@ -42,13 +42,19 @@ El acceso a la interfaz de producción está resguardado mediante autenticación
 
 ## 🚀 Funcionalidades
 
+### Reconocimientos garantizados y hechos completos (v4.97)
+
+- Si el texto dice de forma explícita que la marca recibe un reconocimiento, que recibe a un paciente que nadie recibía, o que inaugura o anuncia algo propio, un Neutro sube a Positivo por código (`garantizar_reconocimiento`). «Reconocido **por** la marca» o «premio entregado **en** la marca» no cuentan.
+- La consolidación por hecho siempre da una segunda vuelta con todos los hechos del dossier a la vista. Un resumen de titulares lleva el subtema del hecho donde sale la marca.
+- Una fila «No aplica» conserva el subtema de su hecho, salvo que la regla traiga `subtema` o `motivos`.
+
 ### Los Neutros también se releen (v4.96)
 
 - **Reconocimiento:** si la marca recibe un reconocimiento, premio o agradecimiento es Positivo, aunque lo comparta con otras entidades.
 - **Atención:** recibir o atender a alguien y resolver el caso es Positivo; ser solo el lugar donde alguien estuvo es Neutro.
 - **Acusación sin respuesta:** si la nota atribuye a la marca una falla u omisión y no trae su versión, es Negativo.
 - `senales_tono` (`precision_marca.py`) busca esas situaciones junto a la marca y manda la nota al auditor. Nunca cambia un tono por su cuenta.
-- `reglas_menciones` (perfil, opcional): la nota debe hablar de la empresa de su «Menciones - Empresa»; si no, queda «No aplica» con el motivo en el subtema. En Fundación Santa Fe, las filas de Serena del Mar exigen que la nota hable del hospital.
+- `reglas_menciones` (perfil, opcional): la nota debe hablar de la empresa de su «Menciones - Empresa»; si no, queda «No aplica» (con `subtema` o `motivos` en la regla, el motivo reemplaza al subtema). En Fundación Santa Fe, las filas de Serena del Mar exigen que la nota hable del hospital.
 
 ```json
 "reglas_menciones": [{"empresa": "Centro Hosp. Serena del Mar", "exige": ["Hospital Serena del Mar"],

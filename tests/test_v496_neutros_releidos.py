@@ -62,11 +62,11 @@ def test_contexto_prefiere_la_entidad_exacta():
 
 @pytest.mark.parametrize('empresa,titulo,texto,tono,subtema', [
     ('Centro Hosp. Serena del Mar - Fundación Santa Fe', 'Cinco localidades',
-     'La localidad incluye Manzanillo del Mar, Serena del Mar y Tierra Baja.', 'No aplica', 'Sin mención a hospital'),
+     'La localidad incluye Manzanillo del Mar, Serena del Mar y Tierra Baja.', 'No aplica', 'Un hecho'),
     ('Centro Hosp. Serena del Mar - Fundación Santa Fe', 'Premios ambientales',
-     'Ganó la Fundación Serena del Mar. Asistió una clínica.', 'No aplica', 'Fundación Serena del Mar'),
+     'Ganó la Fundación Serena del Mar. Asistió una clínica.', 'No aplica', 'Un hecho'),
     ('Centro Hosp. Serena del Mar - Fundación Santa Fe', 'Vivienda',
-     'Portal de Serena del Mar integra vivienda, salud y comercio.', 'No aplica', 'Sin mención a hospital'),
+     'Portal de Serena del Mar integra vivienda, salud y comercio.', 'No aplica', 'Un hecho'),
     ('Centro Hosp. Serena del Mar - Fundación Santa Fe', 'Bebé con hidrocefalia',
      'Fue aceptado en Serena del Mar para recibir la atención médica.', 'Neutro', 'Un hecho'),
     ('Centro Hosp. Serena del Mar - Fundación Santa Fe', 'Navidad',
@@ -126,16 +126,3 @@ def test_corrida_completa(monkeypatch):
                                       voceros=p['voceros'], agrupacion_estricta=True))
     assert [r['Tono_IA'] for r in rows] == ['Positivo', 'Negativo', 'No aplica', 'Neutro']
     assert len(vistos) == 2
-
-
-def test_unir_lotes_no_toca_las_no_aplica(monkeypatch):
-    pedidos = []
-    monkeypatch.setattr(pm, 'consolidar_hechos', lambda c, grupos, *a, **k: pedidos.extend(
-        g['titulo'] for g in grupos) or {})
-    rows = [{'Título': t, 'Resumen - Aclaracion': t, 'Tono_IA': tono, 'Subtema_IA': sub} for t, tono, sub in (
-        ('Nuevas localidades de la ciudad', 'No aplica', 'Sin mención a hospital'),
-        ('Hospital amplía urgencias', 'Positivo', 'Ampliación de urgencias'),
-        ('Más camas en urgencias', 'Positivo', 'Más camas en urgencias'))]
-    pm.unir_hechos_entre_lotes(rows, [[0, 1], [2]], {'titulo': 'Título', 'resumen': 'Resumen - Aclaracion'},
-                               {'brand': 'Hospital', 'motor': 'haiku'})
-    assert pedidos == ['Hospital amplía urgencias', 'Más camas en urgencias']
