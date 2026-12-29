@@ -51,7 +51,7 @@ from precision_marca import (  # v4.95 (importa este módulo de forma perezosa)
     oraciones_de_marca, reconocimiento_explicito, contexto_para_modelo,
     grupos_con_rotulo_fijo, guia_rotulos, motivo_alarma, regla_fija_aplica, restituir_rotulos,
     rotulo_valido, senales_tono, separados_por_mayoria, sugerencias_tono,
-    unir_reaccion_con_su_caso, unir_subtemas_vecinos)
+    reubicar_notas_ajenas, unir_reaccion_con_su_caso, unir_subtemas_vecinos)
 from catalogo_tono_tema import (
     CRITERIOS_TONO, CUBO_PROHIBIDO, EJEMPLOS, EJEMPLOS_SECTOR, EJEMPLOS_TEMA, MAX_PAL, META_CUBO,
     MIN_PAL, REGLAS_SUBTEMA, REGLAS_TEMA, TEMA_MAX_PAL, TEMA_MIN_PAL, TEMAS_EJEMPLO_BUENOS,
@@ -495,7 +495,7 @@ MODELO_DEFECTO = "gpt-6-luna"
 # v4.53: sello del analizador. El encabezado de la app lo muestra junto a
 # APP_VERSION; si el despliegue muestra un sello distinto (o "sin-sello"),
 # el contenedor NO corre este archivo aunque el encabezado diga otra versión.
-ANALYZER_BUILD = "v4.100-un-caso-un-subtema"  # v4.100: la denuncia, su desmentido y las respuestas llevan un subtema; v4.99: evidencia literal sobre el PKL de tono, subtema con su protagonista y vuelta de subtemas vecinos; v4.98: el subtema nombra lo que cuenta la mayoría de sus notas; v4.97: reconocimiento explícito = Positivo y segunda vuelta de hechos; v4.96: los Neutros con señales se releen y reglas por empresa; v4.95: la lectura manda en el tono y un subtema por hecho (v4.89: fusión por cuerpo, agrupación PKL, cachés, tema por subtema y lugares; v4.88: forma del subtema)
+ANALYZER_BUILD = "v4.101-el-nombre-dice-lo-que-paso"  # v4.101: el subtema nombra a quien es y lo que anuncia el titular; v4.100: la denuncia, su desmentido y las respuestas llevan un subtema; v4.99: evidencia literal sobre el PKL de tono, subtema con su protagonista y vuelta de subtemas vecinos; v4.98: el subtema nombra lo que cuenta la mayoría de sus notas; v4.97: reconocimiento explícito = Positivo y segunda vuelta de hechos; v4.96: los Neutros con señales se releen y reglas por empresa; v4.95: la lectura manda en el tono y un subtema por hecho (v4.89: fusión por cuerpo, agrupación PKL, cachés, tema por subtema y lugares; v4.88: forma del subtema)
 # v4.53: solo cambia el sello (la lógica del analizador no se toca en esta versión;
 # el cambio es de interfaz).
 JEV_URL_DEFECTO = "https://api.typesafe.ai/v1/systemone"
@@ -4324,7 +4324,8 @@ def _etiqueta_fiel_a_texto(etiqueta: str, titulo: str, texto: str,
         return True
     hay = nz(str(titulo or '') + ' ' + str(texto or ''))
     raices = {raiz(w) for w in re.findall(r'[a-z0-9]+', hay)}
-    return all(raiz(n) in raices for n in nombres)
+    # «Pa'lante» normalizado son dos palabras: se busca cada una.
+    return all(raiz(p) in raices for n in nombres for p in n.split())
 
 
 def _emparentado(a: str, b: str) -> bool:
@@ -10652,6 +10653,7 @@ def enrich_rows_with_ai(
         # Lo que el evaluador separó sigue separado, si separó la mayoría de las
         # notas de los dos lados. v4.100: antes, la reacción va con su caso.
         _ULTIMO_RESUMEN.pop('reacciones_unidas_a_su_caso', None)
+        _ULTIMO_RESUMEN.pop('notas_reubicadas', None)
         _rea = unir_reaccion_con_su_caso(rows, terminos_marca, _intocables)
         if _rea:
             _ULTIMO_RESUMEN['reacciones_unidas_a_su_caso'] = _rea
@@ -10660,6 +10662,10 @@ def enrich_rows_with_ai(
                                          separadas=_ev.pares_de_filas(_eval_estado) if _eval_dec else ())
             if _vec:
                 _ULTIMO_RESUMEN['subtemas_vecinos_unidos'] = _vec
+            # v4.101: lo que se coló en un caso ajeno vuelve a su subtema.
+            _aje = reubicar_notas_ajenas(rows, km, cfg, _consulta_nombre, _intocables)
+            if _aje:
+                _ULTIMO_RESUMEN['notas_reubicadas'] = _aje
         _ren = nombrar_por_mayoria(rows, km, _consulta_nombre, brand, _intocables,
                                    aliases=list(aliases or []) + cfg['voceros'])
         if haiku:
