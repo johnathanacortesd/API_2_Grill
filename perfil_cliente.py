@@ -75,6 +75,9 @@ def _defaults() -> dict:
         "ejemplos": [],                # casos ya revisados: "fragmento -> tono / subtema: motivo"
         "rotulos_fijos": [],           # [{subtema, cuando, tono}]: los decide el modelo
         "tono_por_lectura": True,      # el modelo + auditor deciden; las reglas solo avisan
+        # v4.99: el PKL de tono decide, salvo donde el texto dice literalmente otra cosa
+        # de la marca (reconocimiento, punto de referencia, suspensión de un servicio).
+        "evidencia_sobre_pkl": True,
         "consolidar_hechos": True,     # un subtema por hecho en todo el dossier
         "detectar_foto_relacionado": True,   # Foto y No aplica / Cont relacionado
         # v4.96: [{empresa, exige, nombre, junto_a, excluye, tono, subtema, motivos}]
@@ -84,6 +87,7 @@ def _defaults() -> dict:
 
 # Campos que viajan tal cual del perfil al motor (ai_config).
 CAMPOS_PRECISION = ("terminos_relacionados", "ejemplos", "rotulos_fijos", "tono_por_lectura",
+                    "evidencia_sobre_pkl",
                     "consolidar_hechos", "detectar_foto_relacionado", "reglas_menciones")
 
 
@@ -131,7 +135,7 @@ def validar_perfil(data: dict) -> list:
                 not isinstance(r.get(k) or [], list) or any(not isinstance(x, str) for x in r.get(k) or [])
                 for k in ("exige", "nombre", "junto_a", "excluye")) for r in rm):
         errores.append("'reglas_menciones' debe ser una lista de {empresa, exige: [textos], ...}")
-    for campo in ("tono_por_lectura", "consolidar_hechos", "detectar_foto_relacionado"):
+    for campo in ("tono_por_lectura", "evidencia_sobre_pkl", "consolidar_hechos", "detectar_foto_relacionado"):
         if not isinstance(d[campo], bool):
             errores.append("'%s' debe ser true/false" % campo)
     if not isinstance(d["clasificar_tipo_genero"], bool):

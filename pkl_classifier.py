@@ -321,6 +321,71 @@ def _safe_predict(model, texts: Sequence[str], axis: str) -> List[Any]:
     return preds.tolist()
 
 
+CONFIANZA_BAJA_TEMA = 0.40
+MAX_DUDAS_TEMA = 40
+
+
+def _predict_proba(model, texts: Sequence[str]) -> Optional[np.ndarray]:
+    try:
+        p = np.asarray(model.predict_proba(list(texts)), dtype=float)
+        return p if p.ndim == 2 and len(p) == len(texts) else None
+    except Exception:  # LinearSVC y otros no la traen
+        return None
+
+
+def dudas_de_tema(rows: Sequence[dict], theme_model, por_subtema: int = 3) -> List[tuple]:
+    """[(fila, detalle)] de los subtemas cuyo tema conviene mirar, uno por
+    subtema y primero los más dudosos. No cambia ningún tema: el PKL manda.
+
+    - El subtema nombra otra clase del modelo («Fallecimiento de X» quedó en
+      «Mención» y existe «Fallecimientos»).
+    - Sus notas reciben clases distintas y ninguna llega al 60 %.
+    - El modelo da menos de CONFIANZA_BAJA_TEMA a la clase que eligió."""
+    from analyzer_tono_tema import nz, raiz
+    classes = _extract_classes(theme_model)
+    nombres = {} if classes is None else {format_theme_label(c): {raiz(w) for w in nz(str(c)).split() if len(w) > 4}
+                                          for c in classes}
+    muerte = {raiz(w) for w in ("muerte", "fallecimiento", "deceso")}
+    por_sub: Dict[str, List[int]] = {}
+    for i, r in enumerate(rows):
+        s = str(r.get("Subtema_IA") or "").strip(" -")
+        if s and s not in ("Foto", "Cont relacionado") and not r.get("is_duplicate") and str(r.get("Tema_IA") or "").strip(" -"):
+            por_sub.setdefault(nz(s), []).append(i)
+    if not por_sub:
+        return []
+    textos, de = [], []
+    for s, idxs in por_sub.items():
+        for t in list(dict.fromkeys(str(rows[i].get("Contexto analizado") or "").strip() for i in idxs))[:por_subtema]:
+            if t and t != "-":
+                textos.append(t)
+                de.append(s)
+    pred = [format_theme_label(p) for p in _safe_predict(theme_model, textos, "tema")] if textos else []
+    proba = _predict_proba(theme_model, textos) if textos else None
+    cols = [format_theme_label(c) for c in classes] if classes is not None else []
+    out = []
+    for s, idxs in por_sub.items():
+        tema = str(rows[idxs[0]].get("Tema_IA") or "").strip()
+        raices = {raiz(w) for w in s.split()}
+        otra = next((c for c, ws in nombres.items() if c != tema and ws and (
+            ws <= raices or ws <= muerte and raices & muerte)), "")
+        mios = [k for k, d in enumerate(de) if d == s]
+        votos = [pred[k] for k in mios]
+        conf = None
+        if proba is not None and mios and tema in cols and len(cols) == proba.shape[1]:
+            conf = float(proba[mios, cols.index(tema)].mean())
+        if otra:
+            out.append((0.0, idxs[0], "Quedó en «%s» y el modelo tiene la clase «%s», que es lo que nombra el subtema "
+                                      "(%d notas)" % (tema, otra, len(idxs))))
+        elif len(set(votos)) > 1 and votos.count(tema) < 0.6 * len(votos):
+            out.append((0.2, idxs[0], "Sus notas reciben temas distintos del modelo: %s (%d notas)" % (
+                ", ".join(dict.fromkeys(votos)), len(idxs))))
+        elif conf is not None and conf < CONFIANZA_BAJA_TEMA:
+            out.append((0.3 + conf, idxs[0], "«%s» con confianza de %d %% (%d notas)" % (
+                tema, round(100 * conf), len(idxs))))
+    out.sort(key=lambda x: x[0])
+    return [(i, d) for _p, i, d in out[:MAX_DUDAS_TEMA]]
+
+
 def classification_plan(
     ai_enabled: bool,
     tone_model=None,

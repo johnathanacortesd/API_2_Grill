@@ -20,6 +20,11 @@ notas donde la marca podría recibir un reconocimiento, atender a alguien,
 mostrar un resultado propio o quedar acusada sin respuesta. Nunca cambia un
 tono por su cuenta. `aplicar_reglas_menciones` exige que la nota hable de la
 empresa de su «Menciones - Empresa» (perfil: `reglas_menciones`).
+
+v4.99 — Evidencia literal también sobre el PKL de tono (`corregir_con_evidencia`):
+la marca como punto de referencia de una obra o la suspensión de su servicio no
+son Positivo. El subtema nombra a su protagonista (`protagonista_ausente`) y los
+subtemas vecinos se comparan otra vez, de a pares (`unir_subtemas_vecinos`).
 """
 from __future__ import annotations
 
@@ -55,6 +60,40 @@ def _oraciones(texto: str) -> List[str]:
             for o in re.split(r'(?<=[.!?…])\s+|\r?\n+', str(texto or '')) if o.strip()]
 
 
+# «Santa Fe» (alias de la Fundación) en la tabla de titulares de la Liga.
+_CLUB = re.compile(r'\b(?:futbol\w*|exfutbolista|liga|betplay|copa|campin|estadio|clubes|club|win sports|goles|gol'
+                   r'|hinchas?|hinchada|torneo|campeonato|semifinal|cuadrangular\w*|atletico|deportivo|director tecnico)\b')
+
+
+# Clubes cuyo nombre corto coincide con el de empresas y entidades.
+_NOMBRES_DE_CLUB = frozenset((
+    'santa fe', 'santafe', 'nacional', 'atletico nacional', 'america', 'america de cali', 'millonarios', 'junior',
+    'medellin', 'tolima', 'deportes tolima', 'bucaramanga', 'cali', 'deportivo cali', 'once caldas', 'pereira',
+    'pasto', 'envigado', 'equidad', 'la equidad', 'fortaleza', 'alianza', 'patriotas', 'aguilas', 'llaneros',
+    'cucuta', 'huila', 'quindio', 'magdalena', 'union magdalena', 'jaguares'))
+
+
+def oraciones_de_marca(oraciones: Sequence[str], terminos: Sequence[str]) -> List[str]:
+    """Las oraciones que nombran a la marca. Un alias que también es el nombre de
+    un club («Santa Fe», de la Fundación Santa Fe) no cuenta si la oración habla
+    de fútbol y el texto nombra a la marca completa en otra parte. Si el cliente
+    es el club (su nombre completo sale en oraciones de fútbol), no se filtra."""
+    az = _az()
+    pat = _patron(terminos)
+    if not pat:
+        return []
+    hits = [(o, az.nz(o)) for o in oraciones if pat.search(az.nz(o))]
+    formas = {az.nz(t) for t in terminos or [] if len(az.nz(t)) >= 2}
+    completas = [f for f in formas if f not in _NOMBRES_DE_CLUB or not az._forma_corta_ambigua(f, formas)]
+    if len(completas) == len(formas):
+        return [o for o, _n in hits]
+    pc = _patron(completas)
+    propias = [n for _o, n in hits if pc and pc.search(n)]
+    if not propias or any(_CLUB.search(n) for n in propias):
+        return [o for o, _n in hits]
+    return [o for o, n in hits if pc.search(n) or not _CLUB.search(n)]
+
+
 _DEPENDE = re.compile(
     r'^(?:"|«|“)?\s*(?:la entidad|el organismo|el ente|la instituci[oó]n|la funcionaria|el funcionario|'
     r'el mandatario|la administraci[oó]n|ella|adem[aá]s|tambi[eé]n|asimismo|as[ií] mismo|sin embargo|'
@@ -78,12 +117,13 @@ def contexto_para_modelo(contexto: str, texto: str, terminos: Sequence[str],
         return contexto
     ors = _oraciones(texto)
     ya = az.nz(contexto)
+    de_marca = set(oraciones_de_marca(ors, terminos))
     extra: List[Tuple[int, str]] = []
     for k, o in enumerate(ors):
-        propia = bool(pat.search(az.nz(o)))
-        sigue = k > 0 and _DEPENDE.match(o) and bool(pat.search(az.nz(ors[k - 1])))
+        propia = o in de_marca
+        sigue = k > 0 and _DEPENDE.match(o) and ors[k - 1] in de_marca
         n = az.nz(o)
-        anuncia = k + 1 < len(ors) and _LISTA.match(ors[k + 1]) and bool(pat.search(az.nz(ors[k + 1])))
+        anuncia = k + 1 < len(ors) and _LISTA.match(ors[k + 1]) and ors[k + 1] in de_marca
         if (propia or sigue or anuncia) and n and n not in ya:
             ya += ' ' + n
             extra.append((k, o))
@@ -108,6 +148,7 @@ _CREDITO = re.compile(
     r'captura de (?:video|pantalla))\s*(?::|\||/|-|–|cortes[ií]a)|cortes[ií]a\s+(?:de\s+)?)\s*', re.I)
 _ENLACE = re.compile(
     r'^\W*(?:lea|lee|vea|mira|mire|consulte|conozca|escuche)\s+(?:tambi[eé]n|adem[aá]s|m[aá]s|aqu[ií])\b'
+    r'|^\W*(?:lea|lee|vea)\s*:'
     r'|^\W*(?:adem[aá]s|tambi[eé]n)[,\s]+(?:lea|lee|vea)\b'
     r'|^\W*(?:le|te|les)\s+(?:puede|podr[ií]a|recomendamos|sugerimos)\b(?:\s+interesar)?'
     r'|^\W*(?:puede|podr[ií]a)\s+(?:interesarle|interesarte)'
@@ -131,7 +172,9 @@ def tipo_mencion(titulo: str, textos: Sequence[str], terminos: Sequence[str]) ->
             solo_etiqueta = bool(m) and len(o[m.end():].split()) < 3
             if pat.search(az.nz(o)):
                 sin_par = re.sub(r'\(([^()]{2,80})\)\W*$', '', o)
-                if (m or etiqueta_antes) and len(o.split()) <= 40:
+                # «Lea : <titular con la marca> <cuerpo sin punto en medio>»
+                hasta = len(az.nz(o)[:[x.end() for x in pat.finditer(az.nz(o))][-1]].split())
+                if (m or etiqueta_antes) and (len(o.split()) <= 40 or m and hasta <= 25):
                     hallados.add('relacionado')
                 elif _CREDITO.search(o) and len(pat.sub(' ', az.nz(o[_CREDITO.search(o).end():])).split()) <= 6:
                     hallados.add('foto')
@@ -270,6 +313,59 @@ _ACUSA = re.compile(
     r'|mala atencion|guardo silencio|quejas?|reproch\w+)\b')
 
 
+# La marca como punto del mapa: «el sector ubicado frente a la Fundación X».
+_ART = r'\s+(?:la\s+|el\s+|los\s+|las\s+)?'
+_JUNTO_AL_LUGAR = re.compile(
+    r'\b(?:frente\s+(?:a|al)|cerca\s+(?:de|del)|al\s+lado\s+(?:de|del)|diagonal\s+(?:a|al)|contigu[oa]s?\s+(?:a|al)'
+    r'|detras\s+(?:de|del)|a\s+la\s+altura\s+(?:de|del)|a\s+espaldas\s+(?:de|del)|alrededor(?:es)?\s+(?:de|del)'
+    r'|inmediaciones\s+(?:de|del))' + _ART + r'__TIPO__$')
+_ZONA_DE = re.compile(r'\b(?:sector|area|zona|tramo|espacio|esquina|costado|cuadra|paradero|estacion|puente|corredor|separador)'
+                      r'\s+(?:de|del|correspondiente\s+(?:a|al)|aledan[oa]\s+(?:a|al))' + _ART + r'__TIPO__$')
+_VIA = re.compile(r'\b(?:carril\w*|calles?|carreras?|avenida|obras?|tramos?|vial\w*|via|vias|movilidad|puente\w*|peaton\w*'
+                  r'|ciclorruta\w*|andenes|transito|trancon\w*|transmilenio|idu|troncal|desvios?|espacio publico)\b')
+_SERVICIO = r'(?:atencion(?:es)?|servicios?|urgencias|consultas?|sedes?|pacientes|afiliados|usuarios|cirugias|hospitalizacion|citas)'
+_SUSPENDE = (r'(?:suspend\w+|suspension\s+(?:de|del)|cierre\s+(?:de|del)|cerr(?:o|ara|aron|aran)|restring\w+'
+             r'|dej(?:o|ara|aran|aron)\s+de\s+(?:prestar|atender|recibir)|no\s+(?:recibira|atendera|prestara)n?)'
+             r'(?:\s+\w+){0,4}?\s+' + _SERVICIO + r'\b')
+
+
+def mencion_de_lugar(titulo: str, textos: Sequence[str], terminos: Sequence[str]) -> str:
+    """La oración, si TODAS las menciones de la marca la usan como punto de
+    referencia en el mapa; '' si alguna dice otra cosa. Nadie evalúa a una
+    clínica porque habiliten un carril frente a ella."""
+    az = _az()
+    pat = _patron(terminos)
+    if not pat:
+        return ''
+    lugar = re.compile(_JUNTO_AL_LUGAR.pattern.replace('__TIPO__', _TIPO))
+    zona = re.compile(_ZONA_DE.pattern.replace('__TIPO__', _TIPO))
+    primera = ''
+    for texto in [titulo] + list(textos):
+        for o in oraciones_de_marca(_oraciones(texto), terminos):
+            n = az.nz(o)
+            for m in pat.finditer(n):
+                antes = n[:m.start()]
+                if not (lugar.search(antes) or zona.search(antes) and _VIA.search(n)):
+                    return ''
+            primera = primera or o
+    return primera
+
+
+def suspende_servicio(textos: Sequence[str], terminos: Sequence[str]) -> str:
+    """La oración donde la MARCA suspende, cierra o deja de prestar un servicio."""
+    az = _az()
+    pat = _patron(terminos)
+    if not pat:
+        return ''
+    propia = re.compile(pat.pattern + r'(?P<medio>[^.;]{0,170}?)\b' + _SUSPENDE)
+    for texto in textos:
+        for o in _oraciones(texto):
+            m = propia.search(az.nz(o))
+            if m and not re.search(r'\b(?:donde|quien|mientras|luego de que|despues de que|evit\w+|tras)\b', m.group('medio')):
+                return o
+    return ''
+
+
 def senales_tono(textos: Sequence[str], terminos: Sequence[str], tono: str) -> str:
     """Motivo para releer una nota según lo que dice JUNTO a la marca, o ''.
     Las listas («Entre ellas estuvieron…») se leen con la oración anterior y
@@ -286,6 +382,9 @@ def senales_tono(textos: Sequence[str], terminos: Sequence[str], tono: str) -> s
 
     formas = pat.pattern
     cargo = re.compile(_CARGO + r'\b[^.;]{0,90}?' + formas)
+    if tono != 'Negativo' and suspende_servicio(textos, terminos):
+        _pon('el cliente suspende, cierra o deja de prestar un servicio: no es gestion a favor. Si la nota muestra el '
+             'daño a los usuarios es afectacion (Negativo); si explica la causa o culpa a un tercero, equilibrada (Neutro)')
     for texto in textos:
         ors = [o for parte in str(texto or '').split('[…]') for o in _oraciones(parte)]
         ns = [az.nz(o) for o in ors]
@@ -363,8 +462,9 @@ _LUTO = re.compile(r'\b(?:muert\w*|muri\w+|fallec\w+|asesin\w+|atentad\w*|homici
 
 def accion_explicita(textos: Sequence[str], terminos: Sequence[str]) -> str:
     """La oración donde la MARCA, dicho sin rodeos: recibe a un paciente o
-    usuario que nadie recibía; inaugura, abre o amplía algo suyo; o su
-    directivo anuncia un resultado propio. '' si no, o si hay una muerte."""
+    usuario que nadie recibía; inaugura, abre o amplía algo suyo; su directivo
+    anuncia un resultado propio; o el usuario valora su atención («ya está en las
+    mejores manos»). '' si no, si hay una muerte o si suspende un servicio."""
     az = _az()
     pat = _patron(terminos)
     if not pat:
@@ -375,13 +475,16 @@ def accion_explicita(textos: Sequence[str], terminos: Sequence[str]) -> str:
                         r'(?:inauguro|abrio|estreno|amplio|habilito|puso en (?:marcha|servicio))\s+(?:su|sus|un|una|el|la|los|las|nuev[oa]s?)\b')
     directivo = re.compile(r'\b(?:gerente|director(?:a)?(?: general| medic[oa]| ejecutiv[oa])?|president[ea]|rector(?:a)?)\s+'
                            r'(?:de\s+la|del|de)\s+' + _TIPO + formas + r'\W{0,3}(?:\w+\W+){0,4}?(?:revelo|anuncio|presento)\b')
+    valora = re.compile(formas + r'[^.;]{0,120}\b(?:mejores|buenas|excelentes)\s+manos\b')
+    if suspende_servicio(textos, terminos):
+        return ''
     for texto in textos:
         todo = az.nz(texto)
         for o in _oraciones(texto):
             n = az.nz(o)
             if not pat.search(n) or _LUTO.search(n) or az.CRITICA_PAT.search(o) and not acoge.search(n):
                 continue
-            if (acoge.search(n) and _ESPERA.search(todo)) or propio.search(n) or directivo.search(n):
+            if (acoge.search(n) and _ESPERA.search(todo)) or propio.search(n) or directivo.search(n) or valora.search(n):
                 return o
     return ''
 
@@ -400,6 +503,81 @@ def garantizar_reconocimiento(rows: List[dict], km: dict, terminos: Sequence[str
             r['Tono_IA'] = 'Positivo'
             out.append(i)
     return out
+
+
+def _textos_de(r: dict, km: dict) -> Tuple[str, List[str]]:
+    return _az()._titulo_fila(r, km), [
+        str(r.get(km.get('resumen', 'Resumen - Aclaracion')) or r.get('Resumen - Aclaracion') or ''),
+        str(r.get('Contexto analizado') or '')]
+
+
+def corregir_con_evidencia(rows: List[dict], km: dict, terminos: Sequence[str]) -> List[dict]:
+    """Con PKL de tono no hay lectura ni auditor: el PKL decide, salvo donde el
+    texto dice LITERALMENTE otra cosa de la marca.
+
+    - Neutro -> Positivo: recibe un reconocimiento o actúa de forma explícita.
+    - Positivo -> Neutro: solo es un punto de referencia en el mapa, o suspende
+      un servicio (la nota queda señalada: puede ser Negativo).
+    - Acusación sin respuesta: no cambia el tono, solo la señala.
+
+    Devuelve [{fila, de, a, motivo, oracion}]; `a` == `de` es solo un aviso."""
+    out = []
+    for i, r in enumerate(rows):
+        tono = r.get('Tono_IA')
+        if r.get('is_duplicate') or tono not in _az().TONOS:
+            continue
+        tit, textos = _textos_de(r, km)
+        todos = [tit] + textos
+        nuevo, motivo, o = tono, '', ''
+        if tono == 'Neutro':
+            o = reconocimiento_explicito(todos, terminos) or accion_explicita(todos, terminos)
+            if o:
+                nuevo, motivo = 'Positivo', 'la marca recibe un reconocimiento o hace algo a su favor'
+        elif tono == 'Positivo':
+            o = suspende_servicio(todos, terminos)
+            if o:
+                nuevo, motivo = 'Neutro', 'la marca suspende un servicio: revisa si es Negativo'
+            else:
+                o = mencion_de_lugar(tit, textos, terminos)
+                if o:
+                    nuevo, motivo = 'Neutro', 'la marca solo es un punto de referencia'
+        if not motivo and tono != 'Negativo':
+            o = acusacion_directa(textos, terminos)
+            if o:
+                motivo = 'posible acusación a la marca sin su respuesta: revisa si es Negativo'
+        if motivo:
+            r['Tono_IA'] = nuevo
+            out.append({'fila': i, 'de': tono, 'a': nuevo, 'motivo': motivo, 'oracion': o[:240]})
+    return out
+
+
+_FALTA = re.compile(r'\b(?:ese|este|dicho|el|tal)\s+(?:reporte|informe|resultado|examen|documento|dato|registro)\b[^.;]{0,60}?'
+                    r'\bno\s+(?:\w+\s+){0,2}?(?:aparec\w+|fue\s+\w+|figur\w+|qued\w+|se\s+\w+|esta\w*)'
+                    r'|\bhistoria clinica\b[^.;]{0,80}?\bno\s+(?:\w+\s+){0,2}?(?:aparec\w+|inclu\w+|registr\w+|contien\w+)'
+                    r'|\bno\s+(?:\w+\s+){0,2}?(?:aparec\w+|figur\w+|inclu\w+)[^.;]{0,60}?\bhistoria clinica\b')
+_RESPONDE = re.compile(r'\b(?:respondi\w+|respondio|aclar\w+|explico|asegur\w+|senalo|sostuvo|indico|comunicado)\b')
+
+
+def acusacion_directa(textos: Sequence[str], terminos: Sequence[str]) -> str:
+    """Más estricta que `senales_tono`: algo que la marca debía entregar o
+    registrar no está, dicho en su oración o en las dos siguientes, y la marca
+    no responde en ninguna. '' si no."""
+    az = _az()
+    pat = _patron(terminos)
+    if not pat:
+        return ''
+    responde = re.compile(pat.pattern + r'[^.;]{0,40}?' + _RESPONDE.pattern)
+    for texto in textos:
+        ors = _oraciones(texto)
+        ns = [az.nz(o) for o in ors]
+        if any(responde.search(n) for n in ns):
+            continue
+        for k, n in enumerate(ns):
+            if pat.search(n):
+                for j in range(k, min(k + 3, len(ns))):
+                    if _FALTA.search(ns[j]):
+                        return ors[j]
+    return ''
 
 
 # ─── reglas por «Menciones - Empresa» ─────────────────────────────────────
@@ -778,6 +956,7 @@ _REACCIONES = tuple((re.compile(r'^(?:%s)\b' % a), re.compile(r'\b(?:%s)' % b)) 
     (r'reaccion(?:es)?|rechazos?|repudio', r'reaccion\w*|rechaz\w+|repudi\w+|conden\w+|lament\w+|solidari\w+'),
 ))
 MIN_NOTAS_NOMBRE = 3
+MAX_NOMBRES = 25
 
 PROMPT_NOMBRE = (
     'Eres editor de un monitoreo de medios en Colombia. Un grupo de notas del MISMO hecho lleva un subtema que solo '
@@ -799,10 +978,86 @@ def reaccion_minoritaria(sub: str, notas: Sequence[str]) -> Optional[Tuple[int, 
     return None
 
 
+PROMPT_PROTAGONISTA = (
+    'Eres editor de un monitoreo de medios en Colombia. Un grupo de notas del MISMO hecho lleva un subtema que no '
+    'nombra a quien protagoniza casi todos sus titulares: dice su cargo, cuántos son o solo el lugar. Reescribe el '
+    'subtema con ese nombre propio, conservando el hecho. Ej.: «Muertes de dos jóvenes por intoxicación» con titulares '
+    'sobre Ana Ruiz -> «Muerte de Ana Ruiz por intoxicación»; «Críticas de Pedro Páramo contra presidente» con '
+    'titulares sobre el expresidente Luis Mora -> «Críticas de Pedro Páramo contra Luis Mora». Frase nominal completa '
+    'de 3 a 8 palabras, sin comas ni paréntesis; no empieza con verbo ni número; no copia un titular; no afirma como '
+    'cierto lo que es denuncia o versión; no cambia un cargo por otro (un expresidente no es el presidente). Responde '
+    'SOLO JSON: {"sub_tema":"..."}.')
+_CARGO_SIN_NOMBRE = re.compile(
+    r'\b(?:ex)?(?:president[ea]|senador[ae]?s?|ministr[oa]s?|alcald(?:e|esa)|gobernador[a]?|congresistas?|concejal(?:es)?'
+    r'|candidat[oa]s?|estudiantes?|jovenes?|joven|mujer(?:es)?|hombres?|pacientes?|cantante|actor|actriz|periodista'
+    r'|empresari[oa]s?|abogad[oa]s?|medic[oa]s?|victimas?)\b')
+_NO_PROTAGONIZA = frozenset(
+    'enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre lunes martes miercoles '
+    'jueves viernes sabado domingo navidad video foto fotos noticias colombia festival foro premios'.split())
+
+
+def lugares_de(textos: Sequence[str]) -> Set[str]:
+    """Nombres propios que en este dossier se usan como lugar («en Bogotá»,
+    «desde Cartagena») en 2 o más textos y en una de cada diez apariciones."""
+    en, total = Counter(), Counter()
+    for t in dict.fromkeys(_az().nz(x) for x in textos if x):
+        en.update(set(re.findall(r'\b(?:en|desde|hacia)\s+(?:el\s+|la\s+)?([a-z]{3,})', t)))
+        total.update(set(re.findall(r'[a-z]{3,}', t)))
+    return {n for n, k in en.items() if k >= 2 and k * 10 >= total[n]}
+
+
+def protagonista_ausente(sub: str, titulares: Sequence[str], marca: Sequence[str] = (),
+                         lugares: Sequence[str] = ()) -> str:
+    """El nombre propio que sale en la mayoría de los titulares distintos y que
+    el subtema no trae («Ana Ruiz» en «Muertes de dos estudiantes por
+    talio»), o ''. No cuenta un lugar («en Bogotá»), la marca, ni un subtema que
+    ya nombra a otro protagonista igual de frecuente, salvo que además deje un
+    cargo sin nombre («Denuncias de X contra presidente»)."""
+    az = _az()
+    tits = [t for _k, t in {az.nz(t): str(t) for t in titulares if str(t or '').strip()}.items()]
+    if len(tits) < 2:
+        return ''
+    propias = {w for m in marca for w in az.nz(m).split()} | _NO_PROTAGONIZA | set(lugares)
+    siglas = {az.nz(w) for t in tits for w in re.findall(r'\b[A-ZÁÉÍÓÚÑ]{2,4}\b', t)}
+    nombres = {n for t in tits for n in az._nombres_propios_titular(t)} - propias - siglas
+    if not nombres:
+        return ''
+    norm = [az.nz(t) for t in tits]
+    veces: Counter = Counter()
+    lugar: Counter = Counter()
+    for n in nombres:
+        for t in norm:
+            if re.search(r'(?<![a-z0-9])' + re.escape(n) + r'(?![a-z0-9])', t):
+                veces[n] += 1
+                lugar[n] += bool(re.search(r'\b(?:en|desde|hacia)\s+(?:el\s+|la\s+)?' + re.escape(n) + r'(?![a-z0-9])', t))
+    s = az.nz(sub)
+    en_rotulo = {n for n in nombres if az.raiz(n) in {az.raiz(w) for w in s.split()}}
+    ya = max([veces[n] for n in en_rotulo if lugar[n] * 2 < veces[n]
+              and not re.search(r'\b(?:en|desde|hacia)\s+(?:el\s+|la\s+)?' + re.escape(n), s)] or [0])
+    minimo = max(2, -(-3 * len(tits) // 5))
+    faltan = {n for n in nombres - en_rotulo if veces[n] >= minimo and lugar[n] * 2 < veces[n]}
+    if not faltan or ya >= max(veces[n] for n in faltan) and not _CARGO_SIN_NOMBRE.search(s):
+        return ''
+    # El nombre completo tal como va en los titulares («Ana Ruiz»). Si va
+    # pegado a uno que el subtema sí trae («Miguel» Uribe), no falta nadie.
+    mejor: Counter = Counter()
+    for t in tits:
+        for m in re.finditer(r'[A-ZÁÉÍÓÚÑ][\wáéíóúñü]+(?:\s+(?:de\s+(?:la\s+)?)?[A-ZÁÉÍÓÚÑ][\wáéíóúñü]+)*', t):
+            pals = [w for w in az.nz(m.group(0)).split()]
+            if faltan & set(pals):
+                if en_rotulo & set(pals):
+                    return ''
+                corrida = ' '.join(w for w in m.group(0).split() if az.nz(w) in nombres or w in ('de', 'la'))
+                mejor[re.sub(r'^(?:(?:de|la)\s+)+|(?:\s+(?:de|la))+$', '', corrida)] += 1
+    return max(mejor, key=lambda x: (mejor[x], len(x))) if mejor else ''
+
+
 def nombrar_por_mayoria(rows: List[dict], km: dict, consulta: Optional[Callable[[str, str], str]],
-                        marca: str = '', protegidos: Sequence[str] = ()) -> Dict[str, str]:
+                        marca: str = '', protegidos: Sequence[str] = (), aliases: Sequence[str] = ()) -> Dict[str, str]:
     """{subtema anterior: nuevo}. Solo cambia el NOMBRE de un subtema, en todas
-    sus filas: nunca qué notas van juntas. Nunca lanza."""
+    sus filas: nunca qué notas van juntas. Nunca lanza. Dos motivos: nombra una
+    reacción que está en la minoría de las notas, o calla a su protagonista."""
+    from concurrent.futures import ThreadPoolExecutor
     az = _az()
     fuera = {az.nz(x) for x in protegidos} | {'', '-', az.nz(SUB_FOTO), az.nz(SUB_RELACIONADO)}
     clases: Dict[str, List[int]] = defaultdict(list)
@@ -810,32 +1065,47 @@ def nombrar_por_mayoria(rows: List[dict], km: dict, consulta: Optional[Callable[
         s = az.nz(str(r.get('Subtema_IA') or ''))
         if s not in fuera and not r.get('is_duplicate'):
             clases[s].append(i)
-    out: Dict[str, str] = {}
-    for s, idxs in list(clases.items()):
-        if len(idxs) < MIN_NOTAS_NOMBRE:
-            continue
+    casos = []
+    lugares = lugares_de([az._titulo_fila(r, km) for r in rows]
+                         + [str(r.get('Contexto analizado') or '') for r in rows]) if consulta else ()
+    for s, idxs in clases.items():
         actual = str(rows[idxs[0]].get('Subtema_IA') or '').strip()
         titulares = [az._titulo_fila(rows[i], km) for i in idxs]
-        minoria = reaccion_minoritaria(actual, titulares)
-        if not minoria:
-            continue
-        propuesta = ''
-        if consulta:
-            try:
-                txt = consulta(PROMPT_NOMBRE, 'SUBTEMA ACTUAL: «%s» (solo describe %d de %d notas)\nTITULARES:\n%s' % (
-                    actual, minoria[0], minoria[1],
-                    '\n'.join('- %s' % az.sq(t)[:180] for t in list(dict.fromkeys(titulares))[:50]))) or ''
-                data = json.loads(txt[txt.find('{'):txt.rfind('}') + 1])
-                propuesta = re.sub(r'\s+', ' ', str(data.get('sub_tema') or '')).strip(' .«»"\'')
-            except Exception:  # noqa: BLE001 - sin respuesta queda el nombre de respaldo
-                propuesta = ''
+        minoria = reaccion_minoritaria(actual, titulares) if len(idxs) >= MIN_NOTAS_NOMBRE else None
+        falta = '' if minoria or not consulta else protagonista_ausente(
+            actual, titulares, [marca] + list(aliases), lugares)
+        if minoria or falta:
+            casos.append((s, idxs, actual, titulares, minoria, falta))
+    casos = sorted(casos, key=lambda c: -len(c[1]))[:MAX_NOMBRES]
+
+    def _proponer(caso):
+        _s, _idxs, actual, titulares, minoria, falta = caso
+        if not consulta:
+            return ''
+        motivo = ('solo describe %d de %d notas' % minoria if minoria
+                  else 'no nombra a %s, que sale en la mayoría de los titulares' % falta)
+        try:
+            txt = consulta(PROMPT_NOMBRE if minoria else PROMPT_PROTAGONISTA, 'SUBTEMA ACTUAL: «%s» (%s)\nTITULARES:\n%s' % (
+                actual, motivo, '\n'.join('- %s' % az.sq(t)[:180] for t in list(dict.fromkeys(titulares))[:50]))) or ''
+            data = json.loads(txt[txt.find('{'):txt.rfind('}') + 1])
+            return re.sub(r'\s+', ' ', str(data.get('sub_tema') or '')).strip(' .«»"\'')
+        except Exception:  # noqa: BLE001 - sin respuesta queda el nombre de respaldo
+            return ''
+    if not casos:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(4, len(casos))) as ex:
+        propuestas = list(ex.map(_proponer, casos))
+    out: Dict[str, str] = {}
+    for (s, idxs, actual, titulares, minoria, falta), propuesta in zip(casos, propuestas):
         todo = ' '.join('%s %s' % (t, str(rows[i].get('Contexto analizado') or '')[:1500])
                         for t, i in zip(titulares, idxs))
         # Respaldo sin modelo: «Desmentido de X» -> «Caso de X».
-        m = re.match(r'(?:desmentidos?|negaci[oó]n)\s+(del?\s+.+)$', actual, re.I)
+        m = re.match(r'(?:desmentidos?|negaci[oó]n)\s+(del?\s+.+)$', actual, re.I) if minoria else None
+        nombre = set(az.nz(falta).split()) - {'de', 'la'}
         for nuevo in (propuesta, 'Caso ' + m.group(1) if m else ''):
             if nuevo and rotulo_valido(nuevo) and not reaccion_minoritaria(nuevo, titulares) \
                     and az.nz(nuevo) not in clases and not _copia_literal(nuevo, titulares) \
+                    and (not falta or nombre & set(az.nz(nuevo).split())) \
                     and az._etiqueta_fiel_a_texto(nuevo, '', todo, marca, []) \
                     and _nombra_el_asunto(nuevo, todo, [marca]):
                 for i in idxs:
@@ -843,6 +1113,100 @@ def nombrar_por_mayoria(rows: List[dict], km: dict, consulta: Optional[Callable[
                 clases[az.nz(nuevo)] = clases.pop(s)
                 out[actual] = nuevo
                 break
+    return out
+
+
+# ─── subtemas vecinos: una vuelta corta, de a pares ───────────────────────
+
+MAX_PARES_VECINOS = 40
+
+
+def _grupos_de_subtemas(rows: Sequence[dict], clases: Dict[str, List[int]], km: dict) -> Tuple[List[dict], Dict[int, dict]]:
+    """Un «grupo» por subtema, con sus titulares y el pasaje de la marca."""
+    az = _az()
+    grupos, etiquetas = [], {}
+    for gid, ms in enumerate(clases.values(), 1):
+        tits = list(dict.fromkeys(az._titulo_fila(rows[i], km) for i in ms))
+        ctx = next((str(rows[i].get('Contexto analizado')) for i in ms
+                    if str(rows[i].get('Contexto analizado') or '').strip(' -')), '')
+        grupos.append({'grupo': gid, 'n': len(ms), 'idxs': ms, 'titulo': tits[0], 'titulos_alt': tits[1:6],
+                       'texto': az._texto_fila(rows[ms[0]], km), 'contexto_marca': ctx})
+        etiquetas[gid] = {'sub_tema': str(rows[ms[0]].get('Subtema_IA') or '').strip()}
+    return grupos, etiquetas
+
+
+def pares_vecinos(grupos: Sequence[dict], etiquetas: Dict[int, dict], marca: Sequence[str],
+                  lugares: Sequence[str] = ()) -> List[Tuple[int, int]]:
+    """Pares de subtemas que podrían ser el mismo hecho: comparten un nombre
+    propio poco repetido o dos palabras distintivas del rótulo, o casi todo el
+    vocabulario de sus notas. Solo elige qué preguntar."""
+    az = _az()
+    de_marca = az._contenido_discriminante(' '.join(marca))
+
+    def pals(t):
+        return (az._contenido_discriminante(t) - az.GENERICO_NO_UNEN) - de_marca
+    rot = {g['grupo']: pals(etiquetas[g['grupo']]['sub_tema']) for g in grupos}
+    nom = {g['grupo']: {az.raiz(n) for n in az._nombres_propios_en_etiqueta(
+        etiquetas[g['grupo']]['sub_tema'], marca[0] if marca else '', list(marca[1:])) if n not in set(lugares)} for g in grupos}
+    nota = {g['grupo']: pals(' '.join([g['titulo']] + g['titulos_alt']) + ' ' + g['contexto_marca'][:1500]
+                             + ' ' + g['texto'][:1500]) for g in grupos}
+    raro = Counter(n for ns in nom.values() for n in ns)
+    out = []
+    ids = [g['grupo'] for g in grupos]
+    for k, a in enumerate(ids):
+        for b in ids[k + 1:]:
+            comun, nombres = rot[a] & rot[b], {n for n in nom[a] & nom[b] if raro[n] <= 5}
+            texto = len(nota[a] & nota[b])
+            parecido = texto / max(1, min(len(nota[a]), len(nota[b])))
+            if len(comun) >= 2 or nombres or (texto >= 8 and parecido >= 0.45):
+                out.append((2 * len(comun) + len(nombres) + 2 * parecido, a, b))
+    return [(a, b) for _p, a, b in sorted(out, reverse=True)[:MAX_PARES_VECINOS]]
+
+
+def unir_subtemas_vecinos(rows: List[dict], km: dict, cfg: dict, consulta: Optional[Callable[[str, str], str]],
+                          protegidos: Sequence[str] = (), separadas: Sequence[Sequence[int]] = ()) -> Dict[str, str]:
+    """{subtema anterior: subtema del hecho}. La vuelta final de
+    `consolidar_hechos` ve todos los hechos a la vez y con 80 o más se le pasan
+    pares evidentes («Visita de X a Y» y «Proyectos de X»). Esta mira solo los
+    que se parecen, ya con los subtemas definitivos, y usa las mismas
+    validaciones. No cambia el tono. Nunca lanza."""
+    az = _az()
+    if not consulta:
+        return {}
+    fuera = {az.nz(x) for x in protegidos} | {'', '-', az.nz(SUB_FOTO), az.nz(SUB_RELACIONADO)}
+    clases: Dict[str, List[int]] = defaultdict(list)
+    for i, r in enumerate(rows):
+        s = az.nz(str(r.get('Subtema_IA') or ''))
+        if s not in fuera and not r.get('is_duplicate'):
+            clases[s].append(i)
+    if len(clases) < 2:
+        return {}
+    marca = [cfg.get('brand') or ''] + list(cfg.get('aliases') or []) + list(cfg.get('voceros') or [])
+    try:
+        grupos, etiquetas = _grupos_de_subtemas(rows, clases, km)
+        pares = pares_vecinos(grupos, etiquetas, marca, lugares_de(
+            [az._titulo_fila(r, km) for r in rows] + [str(r.get('Contexto analizado') or '') for r in rows]))
+        if not pares:
+            return {}
+        en_par = {g for p in pares for g in p}
+        grupos = [g for g in grupos if g['grupo'] in en_par]
+        antes = {g['grupo']: etiquetas[g['grupo']]['sub_tema'] for g in grupos}
+        de_fila = {i: g['grupo'] for g in grupos for i in g['idxs']}
+        sep = [frozenset((de_fila[a], de_fila[b])) for a, b in (tuple(p) for p in separadas if len(p) == 2)
+               if a in de_fila and b in de_fila and de_fila[a] != de_fila[b]]
+        pregunta = '\nPARES POR DECIDIR (¿cuentan el MISMO HECHO? Compartir la persona o el tema no basta):\n' + '\n'.join(
+            '- %d y %d' % p for p in pares)
+        hechos = consolidar_hechos(cfg, grupos, {g: etiquetas[g] for g in antes}, lambda s, u: consulta(s, u + pregunta),
+                                   separados=sep, lote_de={g: g for g in antes})
+    except Exception:  # noqa: BLE001 - esta vuelta nunca tumba la corrida
+        return {}
+    out = {}
+    for g in grupos:
+        nuevo = hechos.get(g['grupo'])
+        if nuevo and nuevo != antes[g['grupo']]:
+            out[antes[g['grupo']]] = nuevo
+            for i in g['idxs']:
+                rows[i]['Subtema_IA'] = nuevo
     return out
 
 
@@ -883,14 +1247,9 @@ def unir_hechos_entre_lotes(rows: List[dict], lotes: Sequence[Sequence[int]], km
                 por_marca[str(rows[i].get(col_marca) or '')][s].append(i)
                 en_lotes[(str(rows[i].get(col_marca) or ''), s)].add(n)
     for marca, clases in por_marca.items():
-        grupos, etiquetas, lote_de = [], {}, {}
-        for gid, (s, ms) in enumerate(clases.items(), 1):
-            tits = list(dict.fromkeys(az._titulo_fila(rows[i], km) for i in ms))
-            ctx = next((str(rows[i].get('Contexto analizado')) for i in ms
-                        if str(rows[i].get('Contexto analizado') or '').strip(' -')), '')
-            grupos.append({'grupo': gid, 'n': len(ms), 'idxs': ms, 'titulo': tits[0], 'titulos_alt': tits[1:6],
-                           'texto': az._texto_fila(rows[ms[0]], km), 'contexto_marca': ctx})
-            etiquetas[gid] = {'sub_tema': str(rows[ms[0]].get('Subtema_IA') or '').strip()}
+        grupos, etiquetas = _grupos_de_subtemas(rows, clases, km)
+        lote_de = {}
+        for gid, s in enumerate(clases, 1):
             # Un subtema que ya está en varios lotes se compara con todos.
             ns = en_lotes[(marca, s)]
             lote_de[gid] = next(iter(ns)) if len(ns) == 1 else -gid
@@ -908,7 +1267,8 @@ def unir_hechos_entre_lotes(rows: List[dict], lotes: Sequence[Sequence[int]], km
     # Con todos los lotes juntos cambia qué es mayoría.
     antes = {i: r.get('Subtema_IA') for i, r in enumerate(rows)}
     try:
-        nombrar_por_mayoria(rows, km, consulta, str(cfg.get('brand') or ''), fijos)
+        nombrar_por_mayoria(rows, km, consulta, str(cfg.get('brand') or ''), fijos,
+                            list(cfg.get('aliases') or []) + list(cfg.get('voceros') or []))
     except Exception:  # noqa: BLE001
         pass
     out['cambios'].update({i: r['Subtema_IA'] for i, r in enumerate(rows) if r.get('Subtema_IA') != antes[i]})

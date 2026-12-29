@@ -782,12 +782,15 @@ Comprobaciones:
 - ATENCIÓN: si el cliente recibe, acepta o atiende a alguien y con eso el caso avanza (un paciente que nadie recibía, una comunidad que pedía ayuda), o el usuario agradece o valora su atención, es gestion (Positivo). Si solo es el LUGAR donde alguien estuvo, nació, murió o fue trasladado, referencial.
 - RESULTADO EN SEGUNDO PLANO: si dentro de una nota sobre otro asunto se cuenta algo que el cliente inauguró, amplió, logró o presta (con su nombre), es gestion o logro (Positivo), aunque sean una o dos frases.
 - ACUSACIÓN SIN RESPUESTA: si a alguien le falta algo que el cliente debía dar o hacer (un examen que no aparece en la historia clínica que entregó, una atención negada, una respuesta que no llegó) y la nota no trae la versión del cliente, es critica (Negativo), aunque el tono de la nota sea sobrio, el cliente no sea el protagonista o el caso apunte sobre todo a otro. Con su respuesta: equilibrada (Neutro). Si la acusación es solo contra un tercero, referencial.
-- Los cuatro casos anteriores no son dudas: decídelos así. En los demás, ante duda entre Positivo o Negativo y Neutro, elige referencial (Neutro)."""
+- PUNTO DE REFERENCIA: si el cliente solo ubica algo en el mapa ("el sector frente a la clínica", "el tramo de la Fundación", "a la altura del hospital"), es referencial (Neutro), aunque la nota celebre la obra, el evento o el servicio de otro.
+- SUSPENSIÓN: si el cliente suspende, cierra o deja de prestar un servicio, no es gestion a favor. Con daño a los usuarios es afectacion (Negativo); si la nota explica la causa o responsabiliza a un tercero (deudas de las EPS), equilibrada (Neutro).
+- Los seis casos anteriores no son dudas: decídelos así. En los demás, ante duda entre Positivo o Negativo y Neutro, elige referencial (Neutro)."""
 
 RUBRICA_SUBTEMA = """Cómo se redacta un SUBTEMA preciso:
 1. Identifica el HECHO principal de la nota: qué pasó (no el papel del cliente, no un párrafo lateral). Si el cliente solo opina sobre un asunto, el subtema es ese asunto.
 2. Redáctalo como: sustantivo del hecho (Entrega, Denuncia, Convenio, Informe, Captura, Jornada…) + su objeto + el dato que lo distingue (actor, lugar, programa o población).
-3. Prueba de precisión: si el rótulo le sirve igual a OTRA noticia distinta del lote, le falta el dato distintivo; si solo le sirve a UN medio (trae una cita, una cifra menor o un detalle anecdótico), le sobra detalle. Dos notas del mismo hecho deben poder llevarlo palabra por palabra."""
+3. Prueba de precisión: si el rótulo le sirve igual a OTRA noticia distinta del lote, le falta el dato distintivo; si solo le sirve a UN medio (trae una cita, una cifra menor o un detalle anecdótico), le sobra detalle. Dos notas del mismo hecho deben poder llevarlo palabra por palabra.
+4. Protagonista: si los titulares giran en torno a una persona, empresa o caso con nombre, el subtema lleva ese nombre, no su cargo, cuántos son ni solo la ciudad: "Muerte de Ana Ruiz por intoxicación", no "Muertes de dos estudiantes"; "Críticas de Pedro Páramo contra Luis Mora", no "Críticas contra presidente". Un expresidente no es el presidente."""
 
 SYSTEM_PROMPT = """<rol>
 Eres un analista de monitoreo de medios que clasifica noticias en español de Colombia. Tu trabajo lo usa un equipo que entrega informes a instituciones, así que la consistencia entre filas importa tanto como acertar cada una.

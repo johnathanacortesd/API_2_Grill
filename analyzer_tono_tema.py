@@ -47,9 +47,10 @@ from coherencia_texto import expandir_voceros, matriz_similitud, texto_noticia, 
 from precision_marca import (  # v4.95 (importa este módulo de forma perezosa)
     REGLA_HECHOS,
     TOPE_CONTEXTO_MODELO, aplicar_reglas_menciones, aplicar_tipo_mencion, bloques_mismo_pasaje, consolidar_hechos,
-    accion_explicita, garantizar_reconocimiento, nombrar_por_mayoria, reconocimiento_explicito, contexto_para_modelo,
+    accion_explicita, corregir_con_evidencia, garantizar_reconocimiento, mencion_de_lugar, nombrar_por_mayoria,
+    oraciones_de_marca, reconocimiento_explicito, contexto_para_modelo,
     grupos_con_rotulo_fijo, guia_rotulos, motivo_alarma, regla_fija_aplica, restituir_rotulos,
-    rotulo_valido, senales_tono, sugerencias_tono)
+    rotulo_valido, senales_tono, sugerencias_tono, unir_subtemas_vecinos)
 from catalogo_tono_tema import (
     CRITERIOS_TONO, CUBO_PROHIBIDO, EJEMPLOS, EJEMPLOS_SECTOR, EJEMPLOS_TEMA, MAX_PAL, META_CUBO,
     MIN_PAL, REGLAS_SUBTEMA, REGLAS_TEMA, TEMA_MAX_PAL, TEMA_MIN_PAL, TEMAS_EJEMPLO_BUENOS,
@@ -442,12 +443,6 @@ def _contexto_exacto_marca(texto: str, titulo: str, brand: str,
     if not fuente or not nombres:
         return str(titulo or '').strip()[:TOPE_CTX_GENERAL]
 
-    patrones = [re.compile(r'(?<![a-z0-9])' + re.escape(nz(x)) + r'(?![a-z0-9])')
-                for x in nombres]
-
-    def menciona(fragmento: str) -> bool:
-        return any(p.search(nz(fragmento)) for p in patrones)
-
     # Oraciones: los transcripts de radio/tv no traen párrafos; partir por
     # puntuación y por saltos de línea cubre ambos casos.
     oraciones = [o.strip() for o in re.split(r'(?<=[.!?…])\s+|\r?\n+', fuente)
@@ -459,7 +454,8 @@ def _contexto_exacto_marca(texto: str, titulo: str, brand: str,
     # riesgo de v4.64 (extracto tiny → texto del tamaño del artículo)
     # ya no existe porque _contexto_minimo_util conserva el extracto
     # corto y lo recorta a 3 oraciones en vez de expandirlo.
-    hits = [o for o in oraciones if menciona(o)]
+    # v4.99: «Santa Fe» en los titulares de la Liga no es la Fundación.
+    hits = oraciones_de_marca(oraciones, nombres)
     if not hits:
         # La marca solo aparece en el titular o no aparece: no se inventa
         # contexto de cuerpo. Se devuelve '' y `_contexto_minimo_util`
@@ -498,7 +494,7 @@ MODELO_DEFECTO = "gpt-6-luna"
 # v4.53: sello del analizador. El encabezado de la app lo muestra junto a
 # APP_VERSION; si el despliegue muestra un sello distinto (o "sin-sello"),
 # el contenedor NO corre este archivo aunque el encabezado diga otra versión.
-ANALYZER_BUILD = "v4.98-nombre-por-mayoria"  # v4.98: el subtema nombra lo que cuenta la mayoría de sus notas; v4.97: reconocimiento explícito = Positivo y segunda vuelta de hechos; v4.96: los Neutros con señales se releen y reglas por empresa; v4.95: la lectura manda en el tono y un subtema por hecho (v4.89: fusión por cuerpo, agrupación PKL, cachés, tema por subtema y lugares; v4.88: forma del subtema)
+ANALYZER_BUILD = "v4.99-evidencia-y-protagonista"  # v4.99: evidencia literal sobre el PKL de tono, subtema con su protagonista y vuelta de subtemas vecinos; v4.98: el subtema nombra lo que cuenta la mayoría de sus notas; v4.97: reconocimiento explícito = Positivo y segunda vuelta de hechos; v4.96: los Neutros con señales se releen y reglas por empresa; v4.95: la lectura manda en el tono y un subtema por hecho (v4.89: fusión por cuerpo, agrupación PKL, cachés, tema por subtema y lugares; v4.88: forma del subtema)
 # v4.53: solo cambia el sello (la lógica del analizador no se toca en esta versión;
 # el cambio es de interfaz).
 JEV_URL_DEFECTO = "https://api.typesafe.ai/v1/systemone"
@@ -9782,6 +9778,29 @@ def _para_revisar_y_memoria(rows, grupos, km, cfg, brand, aliases, info_haiku, i
     _ULTIMO_RESUMEN['memoria'] = info_mem
 
 
+def _avisos_por_revisar(rows: List[dict], km: dict, avisos_tono: Sequence[dict], theme_model=None) -> List[dict]:
+    """Lista «para revisar» de lo que decidió un PKL: tonos corregidos o en duda
+    por evidencia del texto, y temas con poca confianza."""
+    id_col = km.get('idnoticia', 'ID Noticia')
+
+    def item(i, motivo, detalle):
+        r = rows[i]
+        return {'motivo': motivo, 'id': str(r.get(id_col) or ''), 'titulo': _titulo_fila(r, km),
+                'tono': r.get('Tono_IA') or '', 'subtema': r.get('Subtema_IA') or '', 'detalle': detalle}
+    out = []
+    for a in avisos_tono:
+        cambio = a['a'] != a['de']
+        out.append(item(a['fila'], 'Tono del PKL corregido por el texto' if cambio else 'Tono del PKL en duda',
+                        '%s%s: «%s»' % ('%s → %s, ' % (a['de'], a['a']) if cambio else '', a['motivo'], a['oracion'])))
+    if theme_model is not None:
+        try:
+            from pkl_classifier import dudas_de_tema
+            out += [item(i, 'Tema del PKL en duda', d) for i, d in dudas_de_tema(rows, theme_model)]
+        except Exception:  # noqa: BLE001 - un aviso nunca tumba la corrida
+            pass
+    return out
+
+
 def guarda_final_forma_subtema(rows: List[dict], km: dict,
                                originales: Optional[Dict[int, str]] = None,
                                protegidos: Sequence[str] = ()) -> dict:
@@ -9866,6 +9885,7 @@ def enrich_rows_with_ai(
         'relacionados': [str(x) for x in (extra.get('terminos_relacionados') or [])],
         'rotulos_fijos': extra.get('rotulos_fijos') or [],
         'tono_por_lectura': bool(extra.get('tono_por_lectura', True)),
+        'evidencia_sobre_pkl': bool(extra.get('evidencia_sobre_pkl', True)),
         'consolidar_hechos': bool(extra.get('consolidar_hechos', True)),
         'reglas_menciones': extra.get('reglas_menciones') or [],
         'detectar_foto_relacionado': bool(extra.get('detectar_foto_relacionado', False)),
@@ -10070,6 +10090,11 @@ def enrich_rows_with_ai(
     if cfg['tono_por_lectura'] and cfg['auditor_tono'] and tone_model is None:
         _alarmas = {g: t for g, t in sugerencias_tono(grupos, etiquetas, cfg).items()
                     if g not in _rotulo_fijo}
+        # v4.99: «el sector frente a la marca» no es una gestión de la marca.
+        for g in grupos:
+            if (etiquetas.get(g['grupo']) or {}).get('tono') == 'Positivo' and g['grupo'] not in _rotulo_fijo \
+                    and mencion_de_lugar(g.get('titulo') or '', [g.get('texto') or ''], terminos_marca):
+                _alarmas[g['grupo']] = 'Neutro'
         # Una regla no puede pedir bajar a Neutro un reconocimiento a la marca.
         _alarmas = {g['grupo']: _alarmas[g['grupo']] for g in grupos if g['grupo'] in _alarmas and not (
             _alarmas[g['grupo']] == 'Neutro' and any(f([g.get('titulo') or '', g.get('texto') or ''], terminos_marca)
@@ -10608,6 +10633,7 @@ def enrich_rows_with_ai(
     # v4.98 (regla del usuario): el nombre del subtema le sirve a la mayoría de
     # sus notas; no cambia qué notas van juntas.
     _ULTIMO_RESUMEN.pop('subtemas_renombrados_por_mayoria', None)
+    _ULTIMO_RESUMEN.pop('subtemas_vecinos_unidos', None)
     if cfg['consolidar_hechos'] and cfg['columnas_ia'] != 'tono' and not cfg.get('subtemas_cerrados'):
         _consulta_nombre = None
         if haiku:
@@ -10617,9 +10643,20 @@ def enrich_rows_with_ai(
         elif (cfg.get('api_key') or '').strip():
             def _consulta_nombre(_s, _u):
                 return llamar_llm(cfg, [{'role': 'system', 'content': _s}, {'role': 'user', 'content': _u}], uso=uso)
-        _ren = nombrar_por_mayoria(rows, km, _consulta_nombre, brand, [
+        _intocables = [
             (r or {}).get('subtema') or (r or {}).get('tema') or '' for r in
-            list(cfg['subtemas_fijos']) + list(cfg['rotulos_fijos']) + list(_refs or []) if isinstance(r, dict)])
+            list(cfg['subtemas_fijos']) + list(cfg['rotulos_fijos']) + list(_refs or []) if isinstance(r, dict)]
+        import motor_haiku as _mhr
+        _intocables += sorted(_mhr.rotulos_permitidos_de(cfg['guia_subtema']))
+        # v4.99: los subtemas que se parecen se comparan otra vez, de a pares.
+        # Lo que el evaluador separó sigue separado.
+        if not _todo_en_memoria:
+            _vec = unir_subtemas_vecinos(rows, km, cfg, _consulta_nombre, _intocables,
+                                         separadas=[tuple(p) for p in (_eval_estado.get('pares') or ())])
+            if _vec:
+                _ULTIMO_RESUMEN['subtemas_vecinos_unidos'] = _vec
+        _ren = nombrar_por_mayoria(rows, km, _consulta_nombre, brand, _intocables,
+                                   aliases=list(aliases or []) + cfg['voceros'])
         if haiku:
             info_haiku['costo_usd'] = round(float(info_haiku.get('costo_usd') or 0.0) + sum(_mhn.CONSULTAS), 6)
         if _ren:
@@ -10647,6 +10684,17 @@ def enrich_rows_with_ai(
         _ULTIMO_RESUMEN['reglas_menciones'] = aplicar_reglas_menciones(
             rows, km, cfg['reglas_menciones'], con_tono=cfg['columnas_ia'] != 'subtema',
             con_tema=incluir_tema and theme_model is None)
+    # v4.99: con PKL de tono no hay lectura ni auditor. El PKL decide, salvo
+    # donde el texto dice literalmente otra cosa de la marca; cada cambio queda
+    # en «Para revisar». Se apaga con evidencia_sobre_pkl: false en el perfil.
+    _avisos: List[dict] = []
+    _ULTIMO_RESUMEN.pop('evidencia_sobre_pkl', None)
+    if tone_model is not None and cfg['evidencia_sobre_pkl'] and cfg['columnas_ia'] != 'subtema':
+        _avisos = corregir_con_evidencia(rows, km, terminos_marca)
+        if _avisos:
+            _ULTIMO_RESUMEN['evidencia_sobre_pkl'] = {
+                'corregidas': sum(1 for a in _avisos if a['a'] != a['de']),
+                'por_revisar': sum(1 for a in _avisos if a['a'] == a['de'])}
     # v4.89 (regla del usuario): con los subtemas ya definitivos, el mismo
     # subtema lleva el mismo tema, también con PKL de tema.
     _ULTIMO_RESUMEN.pop('tema_unificado_por_subtema', None)
@@ -10659,6 +10707,9 @@ def enrich_rows_with_ai(
     if haiku:
         _para_revisar_y_memoria(rows, grupos, km, cfg, brand, aliases, info_haiku, incluir_tema,
                                 theme_model, _mem, _mem_huella, extra)
+    _por_mirar = _avisos_por_revisar(rows, km, _avisos, theme_model if incluir_tema else None)
+    if _por_mirar:
+        _ULTIMO_RESUMEN['para_revisar'] = (_por_mirar + (_ULTIMO_RESUMEN.get('para_revisar') or []))[:500]
     _ULTIMO_RESUMEN['tiempos'] = dict(_tiempos)
     temas_lote: List[str] = []
     vistos = set()

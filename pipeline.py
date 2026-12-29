@@ -1803,7 +1803,9 @@ def _write_xlsx_rows(ws, rows, km, n, step, progress, fmt_link, fmt_plain_hlink,
                 else:
                     cv = None
             elif val is not None:
-                if isinstance(val, str) and val.startswith("http"):
+                # v4.99: un texto que EMPIEZA por una URL («https://… El hospital…»
+                # en Contexto analizado) es texto: solo la URL sola es un enlace.
+                if isinstance(val, str) and val.startswith("http") and not re.search(r"\s", val.strip()):
                     cv = "Link"
                     url = val
                 elif isinstance(val, (int, float)) and not isinstance(val, bool):
