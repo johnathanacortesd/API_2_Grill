@@ -1803,7 +1803,9 @@ def _write_xlsx_rows(ws, rows, km, n, step, progress, fmt_link, fmt_plain_hlink,
                 else:
                     cv = None
             elif val is not None:
-                if isinstance(val, str) and val.startswith("http"):
+                # v4.99: un texto que EMPIEZA por una URL («https://… El hospital…»
+                # en Contexto analizado) es texto: solo la URL sola es un enlace.
+                if isinstance(val, str) and val.startswith("http") and not re.search(r"\s", val.strip()):
                     cv = "Link"
                     url = val
                 elif isinstance(val, (int, float)) and not isinstance(val, bool):
@@ -2186,6 +2188,37 @@ def vista_resultado(rows, km, columnas_ia: str = "ambas") -> List[dict]:
     return out
 
 
+def evidencia_solo_pkl(rows: List[dict], km: dict, ai_extra: dict) -> dict:
+    """Modo solo PKL (sin IA): el texto corrige el tono del PKL igual que en el
+    flujo con IA (`corregir_con_evidencia`), midiendo hacia la marca de cada
+    fila. Devuelve el resumen para la interfaz ({} si no hubo nada)."""
+    from analyzer_tono_tema import _avisos_por_revisar
+    from precision_marca import aplicar_reglas_menciones, corregir_con_evidencia
+    marcas = separar_marcas(ai_extra.get("brand"))
+    if not marcas or not ai_extra.get("evidencia_sobre_pkl", True):
+        return {}
+    propios = list(ai_extra.get("aliases") or []) + list(ai_extra.get("terminos_relacionados") or []) \
+        + list(ai_extra.get("voceros") or [])
+    rep = repartir_terminos(marcas, propios, rows, km)
+    # Una nota que no habla de la empresa de su fila (reglas_menciones: un premio
+    # a la Fundación Serena del Mar no es del hospital) no da evidencia de ella.
+    copias = [dict(r, Tono_IA=None) for r in rows]
+    aplicar_reglas_menciones(copias, km, ai_extra.get("reglas_menciones") or [])
+    grupos: Dict[str, List[dict]] = {}
+    for r, c in zip(rows, copias):
+        if c["Tono_IA"] is None:
+            grupos.setdefault(marca_de_fila(r, rep, km)[0], []).append(r)
+    revisar, cambios, avisos = [], 0, 0
+    for marca, sub in grupos.items():
+        hallados = corregir_con_evidencia(sub, km, [marca] + list(rep.get(marca) or []))
+        cambios += sum(1 for a in hallados if a["a"] != a["de"])
+        avisos += sum(1 for a in hallados if a["a"] == a["de"])
+        revisar.extend(_avisos_por_revisar(sub, km, hallados))
+    if not revisar:
+        return {}
+    return {"evidencia_sobre_pkl": {"corregidas": cambios, "por_revisar": avisos}, "para_revisar": revisar[:500]}
+
+
 def process_dossier(
     file_obj,
     region_map,
@@ -2356,6 +2389,8 @@ def process_dossier(
             brand=(ai_config or {}).get("brand", ""),
             aliases=(ai_config or {}).get("aliases", []),
         )
+        if tone_model is not None:
+            analisis = evidencia_solo_pkl(rows, KEY_MAP, ai_extra)
 
     # v4.23: prominencia de marca — métrica determinista por conteo de
     # menciones en Título y CuerpoEs (sin LLM). Se calcula siempre que haya

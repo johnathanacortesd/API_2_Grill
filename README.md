@@ -42,6 +42,24 @@ El acceso a la interfaz de producción está resguardado mediante autenticación
 
 ## 🚀 Funcionalidades
 
+### Evidencia sobre el PKL de tono y subtema con protagonista (v4.99)
+
+Sale de comparar un dossier real de Fundación Santa Fe (320 notas) con su resultado.
+
+- **Tono con PKL.** Con un PKL de tono no hay lectura del modelo ni auditor. El PKL sigue decidiendo, salvo donde el texto dice *literalmente* otra cosa de la marca, un alias o un vocero (`corregir_con_evidencia`):
+  - recibe un reconocimiento, inaugura o anuncia algo propio, o el paciente «está en las mejores manos»: Neutro → Positivo;
+  - solo es un punto del mapa («el sector frente a la Fundación»): Positivo → Neutro;
+  - suspende, cierra o deja de prestar un servicio: Positivo → Neutro, y queda en «Para revisar» como posible Negativo;
+  - una acusación sin respuesta de la marca no cambia el tono: solo se avisa.
+
+  Cada cambio aparece en «Para revisar» con la oración. Vale con Haiku, con Luna y en modo solo PKL. Se apaga con `"evidencia_sobre_pkl": false` en el perfil.
+- **Tono sin PKL.** El punto de referencia y la suspensión entran a la rúbrica y a las señales del auditor.
+- **El subtema nombra a su protagonista.** Si el nombre que sale en la mayoría de los titulares no está en el subtema («Muertes de dos estudiantes…», «… contra presidente»), el modelo lo reescribe y el código valida que el nombre quede (`protagonista_ausente`).
+- **Subtemas vecinos.** Al final, los subtemas que se parecen (mismo nombre propio, dos palabras distintivas o casi el mismo texto) se comparan otra vez en una sola consulta corta (`unir_subtemas_vecinos`). Lo que separó el evaluador sigue separado.
+- **Tema con PKL.** El PKL no se toca. «Para revisar» lista los subtemas donde el modelo duda, se contradice entre notas o tiene otra clase con el nombre del subtema («Muerte de…» en «Atención a pacientes» cuando existe «Fallecimientos»).
+- **Alias que también es un club.** «Santa Fe» en una oración de fútbol ya no entra al `Contexto analizado` si el texto nombra a la marca completa en otra parte.
+- «Lea : …» pegado al cuerpo cuenta como enlace (`Cont relacionado`), y un `Contexto analizado` que empieza por una URL sale completo, no como «Link».
+
 ### El nombre del subtema representa a la mayoría (v4.98)
 
 Si un subtema nombra una reacción («Desmentido de…», «Respuesta de…», «Rechazo a…») que está en los titulares de menos de la mitad de sus notas, se renombra por el hecho que dio origen al caso (`nombrar_por_mayoria`). Solo cambia el nombre, nunca qué notas van juntas. Los subtemas fijos del perfil no se tocan.
@@ -73,7 +91,8 @@ de la Secretaría General (`precision_marca.py`):
 
 - **La lectura manda en el tono.** Las reglas por palabras clave ya no cambian
   el tono que decidió el modelo: donde no coinciden, la nota va al auditor. La
-  regla solo se aplica si el auditor no respondió. Con PKL de tono manda el PKL.
+  regla solo se aplica si el auditor no respondió. Con PKL de tono manda el PKL
+  (desde v4.99, salvo evidencia literal; ver arriba).
 - **El subtema es el hecho; el tono va aparte.** Las notas del mismo hecho
   comparten subtema y cada una conserva su tono, según cómo sale la marca.
 - **Consolidación por hecho**, también con Haiku: una consulta más compara los
