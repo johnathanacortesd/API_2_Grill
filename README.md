@@ -42,6 +42,17 @@ El acceso a la interfaz de producción está resguardado mediante autenticación
 
 ## 🚀 Funcionalidades
 
+### Un caso, un subtema (v4.100)
+
+La denuncia, su desmentido, las respuestas y el desenlace llevan el mismo subtema, el del hecho que dio origen al caso. Sale de una corrida real en la que un caso de 51 notas quedó repartido en 32, 18 y 1, y el tema se repartió con él.
+
+- **La misma regla para todos los agentes** (`REGLA_UN_CASO`): el que clasifica, el revisor y el evaluador. Antes el evaluador, que pide «el mismo momento», separaba el desmentido de la denuncia.
+- **Un par suelto no parte un caso.** Lo que separó el evaluador solo impide unir dos subtemas si separó más de la mitad de sus pares de notas (`separados_por_mayoria`).
+- **La reacción va con su caso.** «Debate sobre plan contra Ana Ruiz» y «Denuncia de plan contra Ana Ruiz» se unen por código si dicen lo mismo salvo el comienzo: tres palabras distintivas iguales y un nombre propio (`unir_reaccion_con_su_caso`).
+- **Nombres que no dicen qué pasó.** «Debate sobre…», «Polémica por…» o «Controversia sobre…» se reescriben si los titulares no hablan de un debate.
+- **Protagonista con un solo titular.** Si el subtema dice «paciente», «joven» o un cargo sin nombre, y el titular y el cuerpo traen el nombre, se pide el nombre.
+- **Tono.** No cambia. Con PKL de tono, las notas del mismo subtema siguen llevando el tono de la mayoría, y la evidencia literal se aplica después, nota por nota.
+
 ### Evidencia sobre el PKL de tono y subtema con protagonista (v4.99)
 
 Sale de comparar un dossier real de Fundación Santa Fe (320 notas) con su resultado.
@@ -55,7 +66,7 @@ Sale de comparar un dossier real de Fundación Santa Fe (320 notas) con su resul
   Cada cambio aparece en «Para revisar» con la oración. Vale con Haiku, con Luna y en modo solo PKL. Se apaga con `"evidencia_sobre_pkl": false` en el perfil.
 - **Tono sin PKL.** El punto de referencia y la suspensión entran a la rúbrica y a las señales del auditor.
 - **El subtema nombra a su protagonista.** Si el nombre que sale en la mayoría de los titulares no está en el subtema («Muertes de dos estudiantes…», «… contra presidente»), el modelo lo reescribe y el código valida que el nombre quede (`protagonista_ausente`).
-- **Subtemas vecinos.** Al final, los subtemas que se parecen (mismo nombre propio, dos palabras distintivas o casi el mismo texto) se comparan otra vez en una sola consulta corta (`unir_subtemas_vecinos`). Lo que separó el evaluador sigue separado.
+- **Subtemas vecinos.** Al final, los subtemas que se parecen (mismo nombre propio, dos palabras distintivas o casi el mismo texto) se comparan otra vez en una sola consulta corta (`unir_subtemas_vecinos`).
 - **Tema con PKL.** El PKL no se toca. «Para revisar» lista los subtemas donde el modelo duda, se contradice entre notas o tiene otra clase con el nombre del subtema («Muerte de…» en «Atención a pacientes» cuando existe «Fallecimientos»).
 - **Alias que también es un club.** «Santa Fe» en una oración de fútbol ya no entra al `Contexto analizado` si el texto nombra a la marca completa en otra parte.
 - «Lea : …» pegado al cuerpo cuenta como enlace (`Cont relacionado`), y un `Contexto analizado` que empieza por una URL sale completo, no como «Link».

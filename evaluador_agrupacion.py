@@ -47,6 +47,7 @@ PROMPT_EVALUADOR = (
     "Sé ESTRICTO: compartir el tema general, el medio, el texto de agencia (boilerplate), la "
     "entidad o palabras genéricas NO basta para agrupar. Dos titulares parecidos sobre lugares, "
     "fechas o cifras distintas son hechos distintos.\n"
+    "Excepción que MANDA sobre lo anterior: __REGLA_UN_CASO__\n"
     "Analiza la columna Contexto analizado completa (incluye título, resumen y el extracto de la "
     "marca/alias/vocero); el subtema y el tono salen de ese contenido, no de una frase suelta del "
     "titular. SUBTEMA: frase nominal de 3 a 7 palabras de contenido, específica del hecho; nunca "
@@ -64,7 +65,7 @@ PROMPT_EVALUADOR = (
 def _prompt_evaluador() -> str:
     """Prompt con las rúbricas de subtema y tono del motor (una sola fuente)."""
     import motor_haiku as mh
-    return PROMPT_EVALUADOR.replace(
+    return PROMPT_EVALUADOR.replace("__REGLA_UN_CASO__", mh.REGLA_UN_CASO).replace(
         "__RUBRICAS__", mh.RUBRICA_SUBTEMA + "\nTONO del grupo que agrupas:\n" + mh.RUBRICA_TONO + "\n")
 
 
@@ -321,6 +322,13 @@ def _pares_separados(decisiones: Sequence[dict]):
                     for y in b:
                         pares.add(frozenset((x, y)))
     return pares
+
+
+def pares_de_filas(estado: dict) -> List[tuple]:
+    """Los pares separados, fila por fila (una unidad son varias filas idénticas)."""
+    miembros = estado.get("miembros") or {}
+    return [(i, j) for a, b in (tuple(p) for p in (estado.get("pares") or ()) if len(p) == 2)
+            for i in miembros.get(a, [a]) for j in miembros.get(b, [b])]
 
 
 def aplicar_inicial(decisiones: Sequence[dict], cands: Dict[str, Any], mapa: Dict[int, int],
