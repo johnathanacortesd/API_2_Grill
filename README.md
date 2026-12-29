@@ -42,6 +42,16 @@ El acceso a la interfaz de producción está resguardado mediante autenticación
 
 ## 🚀 Funcionalidades
 
+### El subtema dice quién y qué (v4.101)
+
+Sale de revisar una corrida real de 321 notas con la v4.100. El código solo señala el subtema sospechoso; decide el modelo, que lee el comienzo de las notas, y el código valida la respuesta. El tono no cambia.
+
+- **La persona equivocada.** Si el subtema nombra a alguien que casi no sale en los titulares y calla a quien sale en la mayoría, se comprueba (`persona_equivocada`). En «X contra Y», Y es a quien X critica, nunca a quien defiende: la regla está en todos los agentes.
+- **Un antecedente no es el hecho.** Si ningún titular trae nada del subtema y su nombre propio sale una sola vez en el texto, se pide el hecho principal (`detalle_secundario`).
+- **Eventos.** «Debate regional sobre…» también es un nombre vago, incluso con una sola nota. Un foro se llama por su nombre y su sede; dos ediciones o sedes son dos subtemas.
+- **El nombre que abre el titular.** Con un solo titular, si el subtema no tiene ningún nombre propio y el titular empieza por uno, se pide. Los nombres con apóstrofo («Pa'lante») ya no se rechazan por «no estar en el texto».
+- **Notas de otro asunto dentro de un caso.** Las que no dicen nada de lo que el subtema nombra, si son hasta una de cada cinco, se revisan y pueden pasar a otro subtema que ya exista (`reubicar_notas_ajenas`). Quien pide justicia por un crimen no va con la denuncia de otro plan.
+
 ### Un caso, un subtema (v4.100)
 
 La denuncia, su desmentido, las respuestas y el desenlace llevan el mismo subtema, el del hecho que dio origen al caso. Sale de una corrida real en la que un caso de 51 notas quedó repartido en 32, 18 y 1, y el tema se repartió con él.

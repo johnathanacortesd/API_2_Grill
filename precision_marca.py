@@ -21,6 +21,11 @@ mostrar un resultado propio o quedar acusada sin respuesta. Nunca cambia un
 tono por su cuenta. `aplicar_reglas_menciones` exige que la nota hable de la
 empresa de su «Menciones - Empresa» (perfil: `reglas_menciones`).
 
+v4.101 — El subtema nombra a quien es (`persona_equivocada`), lo que anuncia el
+titular (`detalle_secundario`) y qué evento fue («Debate regional sobre…» no lo
+dice); una nota de otro asunto que se coló en un caso vuelve a su subtema
+(`reubicar_notas_ajenas`). El código solo sospecha: decide el modelo.
+
 v4.100 — Un caso = un subtema: la reacción va con su caso (`unir_reaccion_con_su_
 caso`) y un par suelto que separó el evaluador no impide unir dos subtemas
 (`separados_por_mayoria`).
@@ -693,11 +698,12 @@ PROMPT_HECHOS = (
     'Un resumen de titulares va con el hecho en el que aparece el cliente.\n'
     '3. NO agrupes hechos distintos que solo comparten entidad, vocero, ciudad, sector o palabras '
     '(dos anuncios del mismo vocero, dos convenios de la misma empresa, el mismo tipo de hecho en dos '
-    'ciudades o con dos personas, dos ediciones de un evento). Una crítica con protagonista propio es otro '
+    'ciudades o con dos personas, dos ediciones de un evento, un crimen ya cometido y la denuncia de otro plan contra la '
+    'misma persona). Una crítica con protagonista propio es otro '
     'hecho («Veedores cuestionan el contrato del hospital» frente a «Apertura del hospital»). Ante la duda, '
     'NO agrupes.\n'
     '4. Subtema del hecho: frase nominal completa de 3 a 8 palabras que sirva para TODAS sus notas, con el '
-    'nombre, lugar o programa que lo distingue (la persona o el caso, no una cifra ni un detalle). Si uno de los propuestos ya lo hace, cópialo tal cual. Sin '
+    'nombre, lugar o programa que lo distingue (la persona o el caso, no una cifra ni un detalle). En «X contra Y», Y es a quien X critica, no a quien defiende. Si uno de los propuestos ya lo hace, cópialo tal cual. Sin '
     'comas ni paréntesis; no empieza con verbo, número ni guion; no copia un titular; no repite a la '
     'entidad como tema.\n'
     'Responde SOLO JSON, solo con los hechos que reúnen 2 o más ids: '
@@ -970,15 +976,16 @@ def consolidar_hechos(cfg: dict, grupos: Sequence[dict], etiquetas: Dict[int, di
 
 # Subtemas que nombran una reacción, no el hecho: {inicio del rótulo: cómo se
 # dice en una nota que de verdad trata de eso}. Sobre texto normalizado.
+_VAGO = r'(?:debates?|polemicas?|controversias?|discusion(?:es)?)(?: [a-z]+)? (?:sobre|por|en torno|alrededor)'
 _REACCIONES = tuple((re.compile(r'^(?:%s)\b' % a), re.compile(r'\b(?:%s)' % b)) for a, b in (
     (r'desmentidos?|desmentida|negacion|negativa', r'desmi\w+|desment\w+|nieg\w+|nego\b|negaron|negando|falso|falsa|desestim\w+'
                                                   r'|cortina de humo|no existe|no hubo|descart\w+'),
     (r'respuestas?|replicas?|aclaracion(?:es)?|defensa', r'respond\w+|respuesta|replic\w+|aclar\w+|defiend\w+|defendi\w+'
                                                          r'|rompio el silencio|se pronunci\w+|explic\w+|contest\w+'),
     (r'reaccion(?:es)?|rechazos?|repudio', r'reaccion\w*|rechaz\w+|repudi\w+|conden\w+|lament\w+|solidari\w+'),
-    # Vagos: no dicen qué pasó («Debate sobre plan contra Ana Ruiz»).
-    (r'(?:debates?|polemicas?|controversias?|discusion(?:es)?) (?:sobre|por|en torno|alrededor)',
-     r'debat\w+|polemic\w+|controver\w+|discut\w+|discusion\w*'),
+    # Vagos: no dicen qué pasó («Debate sobre plan contra Ana Ruiz», «Debate
+    # regional sobre salud»).
+    (_VAGO, r'debat\w+|polemic\w+|controver\w+|discut\w+|discusion\w*'),
 ))
 MIN_NOTAS_NOMBRE = 3
 MAX_NOMBRES = 25
@@ -986,7 +993,7 @@ MAX_NOMBRES = 25
 PROMPT_NOMBRE = (
     'Eres editor de un monitoreo de medios en Colombia. Un grupo de notas del MISMO hecho lleva un subtema que solo '
     'describe a una minoría de ellas (una reacción, una etapa) o no dice qué pasó («Debate sobre…»). Escribe un subtema que les sirva a TODAS: nombra el '
-    'hecho que dio origen al caso, con su protagonista. Ej.: si 30 notas cuentan la denuncia de un plan contra Ana '
+    'hecho que dio origen al caso, con su protagonista. Si es un foro o encuentro, di su nombre y su sede o edición («Encuentro regional Salud Andina en Tunja»). Ej.: si 30 notas cuentan la denuncia de un plan contra Ana '
     'Ruiz y 10 el desmentido, «Denuncia de presunto plan contra Ana Ruiz», no «Desmentido del plan». Frase nominal '
     'completa de 3 a 8 palabras, sin comas ni paréntesis; no empieza con verbo ni número; no copia un titular; no '
     'afirma como cierto lo que es denuncia o versión. Responde SOLO JSON: {"sub_tema":"..."}.')
@@ -1010,8 +1017,17 @@ PROMPT_PROTAGONISTA = (
     'sobre Ana Ruiz -> «Muerte de Ana Ruiz por intoxicación»; «Críticas de Pedro Páramo contra presidente» con '
     'titulares sobre el expresidente Luis Mora -> «Críticas de Pedro Páramo contra Luis Mora». Frase nominal completa '
     'de 3 a 8 palabras, sin comas ni paréntesis; no empieza con verbo ni número; no copia un titular; no afirma como '
-    'cierto lo que es denuncia o versión; no cambia un cargo por otro (un expresidente no es el presidente). Responde '
+    'cierto lo que es denuncia o versión; no cambia un cargo por otro (un expresidente no es el presidente). En «X contra '
+    'Y», Y es a quien X critica, NUNCA a quien X defiende: compruébalo en el texto. Si el subtema actual ya es exacto, '
+    'devuélvelo igual. Responde '
     'SOLO JSON: {"sub_tema":"..."}.')
+PROMPT_DETALLE = (
+    'Eres editor de un monitoreo de medios en Colombia. El subtema de una nota nombra un antecedente que el texto '
+    'menciona de paso y no lo que anuncia su titular. Escribe el subtema del HECHO PRINCIPAL: lo que dice el titular y '
+    'desarrolla el texto, con su protagonista. Ej.: columna titulada «El ministro favorece a las constructoras» que '
+    'recuerda una ley de 2010 -> «Críticas al ministro por favorecer a constructoras», no «Ley de vivienda de 2010». '
+    'Frase nominal completa de 3 a 8 palabras, sin comas ni paréntesis; no empieza con verbo ni número; no copia el '
+    'titular; no afirma como cierto lo que es opinión, denuncia o versión. Responde SOLO JSON: {"sub_tema":"..."}.')
 _CARGO_SIN_NOMBRE = re.compile(
     r'\b(?:ex)?(?:president[ea]|senador[ae]?s?|ministr[oa]s?|alcald(?:e|esa)|gobernador[a]?|congresistas?|concejal(?:es)?'
     r'|candidat[oa]s?|estudiantes?|jovenes?|joven|mujer(?:es)?|hombres?|pacientes?|cantante|actor|actriz|periodista'
@@ -1051,18 +1067,22 @@ def protagonista_ausente(sub: str, titulares: Sequence[str], marca: Sequence[str
     talio»), o ''. No cuenta un lugar («en Bogotá»), la marca, ni un subtema que
     ya nombra a otro protagonista igual de frecuente, salvo que además deje un
     cargo sin nombre («Denuncias de X contra presidente»). Con un solo titular
-    solo mira los subtemas que dicen «paciente», «joven» o un cargo sin ningún
-    nombre, y el nombre tiene que estar también en el `cuerpo`."""
+    solo mira los subtemas sin ningún nombre que dicen «paciente», «joven» o un
+    cargo, o cuyo titular empieza por el nombre («Campaña Vamos Tunja alcanza…»);
+    el nombre tiene que estar también en el `cuerpo`."""
     az = _az()
     tits = [t for _k, t in {az.nz(t): str(t) for t in titulares if str(t or '').strip()}.items()]
     uno = len(tits) < 2
-    if not tits or uno and not (cuerpo and _CARGO_SIN_NOMBRE.search(az.nz(sub))):
+    con_cargo = bool(_CARGO_SIN_NOMBRE.search(az.nz(sub)))
+    if not tits or uno and not (cuerpo and (con_cargo or not az._nombres_propios_en_etiqueta(sub))):
         return ''
     propias = {w for m in marca for w in az.nz(m).split()} | _NO_PROTAGONIZA | set(lugares)
     siglas = {az.nz(w) for t in tits for w in re.findall(r'\b[A-ZÁÉÍÓÚÑ]{2,4}\b', t)}
     nombres = {n for t in tits for n in (
         _nombres_con_apoyo(t, cuerpo) if uno else az._nombres_propios_titular(t) or _nombres_con_apoyo(t, cuerpo))}
     nombres -= propias | siglas
+    if uno and not con_cargo:       # quien abre el titular, no quien sale al final
+        nombres &= set(az.nz(' '.join(tits[0].split()[:5])).split())
     if not nombres:
         return ''
     norm = [az.nz(t) for t in tits]
@@ -1090,12 +1110,13 @@ def protagonista_ausente(sub: str, titulares: Sequence[str], marca: Sequence[str
     # pegado a uno que el subtema sí trae («Miguel» Uribe), no falta nadie.
     mejor: Counter = Counter()
     for t in tits:
-        for m in re.finditer(r'[A-ZÁÉÍÓÚÑ][\wáéíóúñü]+(?:\s+(?:de\s+(?:la\s+)?)?[A-ZÁÉÍÓÚÑ][\wáéíóúñü]+)*', t):
+        for m in re.finditer(r"[A-ZÁÉÍÓÚÑ][\w'’]+(?:\s+(?:de\s+(?:la\s+)?)?[A-ZÁÉÍÓÚÑ][\w'’]+)*", t):
             pals = [w for w in az.nz(m.group(0)).split()]
             if faltan & set(pals):
                 if en_rotulo & set(pals):
                     return ''
-                corrida = ' '.join(w for w in m.group(0).split() if az.nz(w) in nombres or w in ('de', 'la'))
+                corrida = ' '.join(w for w in m.group(0).split()
+                                   if az.nz(w) in nombres or w in ('de', 'la') or re.search(r"\w['’]\w", w))
                 if uno:     # gana el que más nombra el cuerpo
                     mejor[corrida] = sum(cuerpo.count(w) for w in corrida.split() if az.nz(w) in nombres)
                     continue
@@ -1103,12 +1124,66 @@ def protagonista_ausente(sub: str, titulares: Sequence[str], marca: Sequence[str
     return max(mejor, key=lambda x: (mejor[x], len(x))) if mejor else ''
 
 
+def persona_equivocada(sub: str, titulares: Sequence[str], marca: Sequence[str] = (),
+                       lugares: Sequence[str] = ()) -> Optional[Tuple[str, str]]:
+    """(quien sobra, quien falta) si el subtema nombra a alguien que está en menos
+    de la mitad de los titulares y calla a quien sale en casi todos: «Críticas
+    de Páramo contra Luis Mora» cuando los titulares dicen que Páramo critica a
+    Ana Ruiz. `protagonista_ausente` no lo ve porque el subtema ya nombra a
+    Páramo. Es una sospecha: decide el modelo con el texto."""
+    az = _az()
+    tits = list({az.nz(t): str(t) for t in titulares if str(t or '').strip()}.values())
+    if len(tits) < 2:
+        return None
+    fuera = {w for m in marca for w in az.nz(m).split()} | _NO_PROTAGONIZA | set(lugares)
+    fuera |= {az.nz(w) for t in tits for w in re.findall(r'\b[A-ZÁÉÍÓÚÑ]{2,4}\b', t)}
+    sitio = {w for m in re.finditer(r'\b(?:en|desde|hacia)\s+(?:(?:el|la|los|las)\s+)?((?:[A-ZÁÉÍÓÚÑ]\w+\s*)+)',
+                                    str(sub or '')) for w in az.nz(m.group(1)).split()}
+    norm = [az.nz(t) for t in tits]
+
+    def en(n):
+        return sum(bool(re.search(r'\b%s\b' % re.escape(n), t)) for t in norm)
+    sobra = {n for n in az._nombres_propios_en_etiqueta(sub) if n not in fuera | sitio and en(n) * 2 < len(tits)}
+    del_rotulo = {az.raiz(w) for w in az.nz(sub).split()}
+    falta = {n for t in tits for n in az._nombres_propios_titular(t)
+             if n not in fuera and az.raiz(n) not in del_rotulo and en(n) * 5 >= 3 * len(tits)}
+    if not sobra or not falta:
+        return None
+    # Quien falta, como va en los titulares («Ana Ruiz»).
+    corridas = Counter(' '.join(w for w in m.group(0).split() if az.nz(w) in falta) for t in tits
+                       for m in re.finditer(r'[A-ZÁÉÍÓÚÑ]\w+(?:\s+[A-ZÁÉÍÓÚÑ]\w+)*', t))
+    corridas.pop('', None)
+    if not corridas:
+        return None
+    return ' '.join(w for w in str(sub).split() if az.nz(w) in sobra), max(corridas, key=lambda c: (corridas[c], len(c)))
+
+
+def detalle_secundario(sub: str, titulares: Sequence[str], cuerpos: Sequence[str]) -> str:
+    """El nombre propio del subtema que el texto dice una sola vez, si además
+    ningún titular trae nada del subtema: es un antecedente («Ley Mora» en una
+    columna contra el ministro), no el hecho. Un titular que no informa («La
+    Figura») no sirve para juzgar."""
+    az = _az()
+    propias = az._contenido_discriminante(sub) - az.GENERICO_NO_UNEN
+    tits = [az._contenido_discriminante(t) for t in titulares]
+    if not propias or not tits or min(map(len, tits)) < 4 \
+            or any(az._emparentado(a, b) for a in propias for t in tits for b in t):
+        return ''
+    nombres = set(az._nombres_propios_en_etiqueta(sub))
+    for m in re.finditer(r'[A-ZÁÉÍÓÚÑ]\w{3,}(?:\s+[A-ZÁÉÍÓÚÑ]\w{3,})*', str(sub)):
+        if set(az.nz(m.group(0)).split()) & nombres and all(
+                len(re.findall(r'\b%s\b' % re.escape(m.group(0)), str(c))) == 1 for c in cuerpos):
+            return m.group(0)
+    return ''
+
+
 def nombrar_por_mayoria(rows: List[dict], km: dict, consulta: Optional[Callable[[str, str], str]],
                         marca: str = '', protegidos: Sequence[str] = (), aliases: Sequence[str] = ()) -> Dict[str, str]:
     """{subtema anterior: nuevo}. Solo cambia el NOMBRE de un subtema, en todas
-    sus filas: nunca qué notas van juntas. Nunca lanza. Tres motivos: nombra una
+    sus filas: nunca qué notas van juntas. Nunca lanza. Motivos: nombra una
     reacción que está en la minoría de las notas, no dice qué pasó («Debate
-    sobre…») o calla a su protagonista."""
+    sobre…»), calla a su protagonista, nombra a otra persona o nombra un
+    antecedente. Los tres últimos solo cambian si el modelo lo confirma."""
     from concurrent.futures import ThreadPoolExecutor
     az = _az()
     fuera = {az.nz(x) for x in protegidos} | {'', '-', az.nz(SUB_FOTO), az.nz(SUB_RELACIONADO)}
@@ -1123,23 +1198,39 @@ def nombrar_por_mayoria(rows: List[dict], km: dict, consulta: Optional[Callable[
     for s, idxs in clases.items():
         actual = str(rows[idxs[0]].get('Subtema_IA') or '').strip()
         titulares = [az._titulo_fila(rows[i], km) for i in idxs]
-        minoria = reaccion_minoritaria(actual, titulares) if len(idxs) >= MIN_NOTAS_NOMBRE else None
-        falta = '' if minoria or not consulta else protagonista_ausente(
-            actual, titulares, [marca] + list(aliases), lugares,
-            cuerpo=' '.join(az._texto_fila(rows[i], km)[:6000] for i in idxs[:3]))
-        if minoria or falta:
-            casos.append((s, idxs, actual, titulares, minoria, falta))
+        # Notas con otro titular: tres copias de la misma no dicen más que una.
+        distintas = list({az.nz(t): i for t, i in zip(reversed(titulares), reversed(idxs))}.values())[::-1]
+        cuerpos = [az._texto_fila(rows[i], km)[:6000] for i in distintas[:12]]
+        vago = bool(re.match(_VAGO, s))
+        minoria = reaccion_minoritaria(actual, titulares) if vago or len(idxs) >= MIN_NOTAS_NOMBRE else None
+        falta, motivo, prompt = '', '', PROMPT_NOMBRE
+        if minoria:
+            motivo = 'no dice qué pasó' if vago else 'solo describe %d de %d notas' % minoria
+        elif consulta:
+            quien = [marca] + list(aliases)
+            otra = persona_equivocada(actual, titulares, quien, lugares)
+            falta = otra[1] if otra else protagonista_ausente(actual, titulares, quien, lugares, cuerpo=' '.join(cuerpos[:3]))
+            lateral = '' if falta else detalle_secundario(actual, titulares, cuerpos)
+            if otra:
+                motivo = 'nombra a %s, que casi no sale en los titulares, y no a %s, que sale en la mayoría' % otra
+            elif falta:
+                motivo = 'no nombra a %s, que sale en %s' % (falta, 'la mayoría de los titulares' if len(
+                    {az.nz(t) for t in titulares}) > 1 else 'el titular')
+            elif lateral:
+                motivo = 'nombra «%s», que el texto menciona una sola vez' % lateral
+            prompt = PROMPT_DETALLE if lateral else PROMPT_PROTAGONISTA
+        if motivo:
+            casos.append((s, idxs, actual, titulares, minoria, falta, motivo, prompt, cuerpos))
     casos = sorted(casos, key=lambda c: -len(c[1]))[:MAX_NOMBRES]
 
     def _proponer(caso):
-        _s, _idxs, actual, titulares, minoria, falta = caso
+        _s, _idxs, actual, titulares, _minoria, _falta, motivo, prompt, cuerpos = caso
         if not consulta:
             return ''
-        motivo = ('solo describe %d de %d notas' % minoria if minoria else 'no nombra a %s, que sale en %s' % (
-            falta, 'la mayoría de los titulares' if len({az.nz(t) for t in titulares}) > 1 else 'el titular'))
         try:
-            txt = consulta(PROMPT_NOMBRE if minoria else PROMPT_PROTAGONISTA, 'SUBTEMA ACTUAL: «%s» (%s)\nTITULARES:\n%s' % (
-                actual, motivo, '\n'.join('- %s' % az.sq(t)[:180] for t in list(dict.fromkeys(titulares))[:50]))) or ''
+            txt = consulta(prompt, 'SUBTEMA ACTUAL: «%s» (%s)\nTITULARES:\n%s\nCOMIENZO DE ALGUNAS NOTAS:\n%s' % (
+                actual, motivo, '\n'.join('- %s' % az.sq(t)[:180] for t in list(dict.fromkeys(titulares))[:50]),
+                '\n'.join('- %s' % az.sq(c)[:900] for c in cuerpos[:3]))) or ''
             data = json.loads(txt[txt.find('{'):txt.rfind('}') + 1])
             return re.sub(r'\s+', ' ', str(data.get('sub_tema') or '')).strip(' .«»"\'')
         except Exception:  # noqa: BLE001 - sin respuesta queda el nombre de respaldo
@@ -1149,18 +1240,21 @@ def nombrar_por_mayoria(rows: List[dict], km: dict, consulta: Optional[Callable[
     with ThreadPoolExecutor(max_workers=min(4, len(casos))) as ex:
         propuestas = list(ex.map(_proponer, casos))
     out: Dict[str, str] = {}
-    for (s, idxs, actual, titulares, minoria, falta), propuesta in zip(casos, propuestas):
-        todo = ' '.join('%s %s' % (t, str(rows[i].get('Contexto analizado') or '')[:1500])
-                        for t, i in zip(titulares, idxs))
+    for (s, idxs, actual, titulares, minoria, falta, _motivo, prompt, cuerpos), propuesta in zip(casos, propuestas):
+        todo = ' '.join(['%s %s' % (t, str(rows[i].get('Contexto analizado') or '')[:1500])
+                         for t, i in zip(titulares, idxs)] + cuerpos)
         # Respaldo sin modelo: «Desmentido de X» o «Debate sobre X» -> «Caso de X».
         m = re.match(r'(?:desmentidos?|negaci[oó]n)\s+(del?\s+.+)$', actual, re.I) if minoria else None
-        v = re.match(r'(?:debates?|pol[eé]micas?|controversias?|discusi[oó]n(?:es)?)\s+(?:sobre|por)\s+(.+)$',
+        # Solo si X trae un nombre: «Caso de acceso en salud» no dice más.
+        v = re.match(r'(?:debates?|pol[eé]micas?|controversias?|discusi[oó]n(?:es)?)(?:\s+\w+)?\s+(?:sobre|por)\s+(.+)$',
                      actual, re.I) if minoria else None
+        v = v if v and az._nombres_propios_en_etiqueta(v.group(1)) else None
         nombre = set(az.nz(falta).split()) - {'de', 'la'}
         for nuevo in (propuesta, 'Caso ' + m.group(1) if m else '', 'Caso de ' + v.group(1) if v else ''):
             if nuevo and rotulo_valido(nuevo) and not reaccion_minoritaria(nuevo, titulares) \
                     and az.nz(nuevo) not in clases and not _copia_literal(nuevo, titulares) \
                     and (not falta or nombre & set(az.nz(nuevo).split())) \
+                    and (prompt is not PROMPT_DETALLE or _nombra_el_asunto(nuevo, ' '.join(titulares), [marca])) \
                     and az._etiqueta_fiel_a_texto(nuevo, '', todo, marca, []) \
                     and _nombra_el_asunto(nuevo, todo, [marca]):
                 for i in idxs:
@@ -1301,6 +1395,108 @@ def unir_subtemas_vecinos(rows: List[dict], km: dict, cfg: dict, consulta: Optio
             out[antes[g['grupo']]] = nuevo
             for i in g['idxs']:
                 rows[i]['Subtema_IA'] = nuevo
+    return out
+
+
+PROMPT_AJENAS = (
+    'Eres editor de un monitoreo de medios en Colombia. Un subtema reúne muchas notas de un caso, y algunas no '
+    'mencionan lo que ese subtema nombra. Para cada NOTA decide si de todos modos cuenta ese caso o si cuenta el hecho '
+    'de otro subtema que ya existe.\n__REGLA_UN_CASO__\n'
+    'Una nota que resume varias noticias se queda si una de ellas es del caso. Ante la duda, se queda. Responde SOLO '
+    'JSON, solo con las notas que cambian: {"notas":[{"id":1,"sub_tema":"copia exacta de uno de los OTROS SUBTEMAS"}]}. '
+    'Si no cambia ninguna: {"notas":[]}.')
+MIN_NOTAS_CASO = 5
+
+
+def notas_ajenas(sub: str, notas: Sequence[Tuple[str, str]], marca: Sequence[str] = ()) -> List[int]:
+    """Posiciones de las notas (titular, texto) que no traen NADA de lo que el
+    subtema nombra, aparte de los nombres propios: en «Denuncia de plan contra
+    Ana Ruiz», las que no dicen ni denuncia ni plan. Solo cuentan si son hasta
+    una de cada cinco: si son más, el que está mal es el subtema."""
+    if len(notas) < MIN_NOTAS_CASO:
+        return []
+    que = _lo_que_nombra(sub, marca)
+    if len(que) < 2:
+        return []
+    out = [k for k, (t, x) in enumerate(notas) if not _lo_dice(que, '%s %s' % (t, x))]
+    return out if len(out) * 5 <= len(notas) else []
+
+
+def _lo_que_nombra(sub: str, marca: Sequence[str] = ()) -> Set[str]:
+    az = _az()
+    nombres = {az.raiz(n) for n in az._nombres_propios_en_etiqueta(sub, marca[0] if marca else '', list(marca[1:]))}
+    return {w for w in az._contenido_discriminante(sub) - az.GENERICO_NO_UNEN - {'contra', 'presunto', 'supuesto', 'caso'}
+            if az.raiz(w) not in nombres}
+
+
+def _lo_dice(palabras: Set[str], texto: str) -> int:
+    az = _az()
+    en_nota = az._contenido_discriminante(texto)
+    return sum(any(az._emparentado(a, b) for b in en_nota) for a in palabras)
+
+
+def reubicar_notas_ajenas(rows: List[dict], km: dict, cfg: dict, consulta: Optional[Callable[[str, str], str]],
+                          protegidos: Sequence[str] = ()) -> Dict[int, str]:
+    """{fila: subtema nuevo}. Al unir un caso entero se cuelan notas de otro
+    asunto de la misma persona (piden justicia por el crimen y quedan en la
+    denuncia de un plan). El código señala las que no dicen nada de lo que el
+    subtema nombra; el modelo decide, y solo puede moverlas a un subtema que ya
+    existe y del que la nota sí habla. No cambia el tono. Nunca lanza."""
+    az = _az()
+    if not consulta:
+        return {}
+    fuera = {az.nz(x) for x in protegidos} | {'', '-', az.nz(SUB_FOTO), az.nz(SUB_RELACIONADO)}
+    marca = [cfg.get('brand') or ''] + list(cfg.get('aliases') or []) + list(cfg.get('voceros') or [])
+    clases: Dict[str, List[int]] = defaultdict(list)
+    for i, r in enumerate(rows):
+        s = str(r.get('Subtema_IA') or '').strip()
+        if az.nz(s) not in fuera and not r.get('is_duplicate'):
+            clases[s].append(i)
+    objeto = {s: _lo_que_nombra(s, marca) for s in clases}
+    lugares = lugares_de([az._titulo_fila(r, km) for r in rows] + [str(r.get('Contexto analizado') or '') for r in rows])
+    nombres = {s: set(az._nombres_propios_en_etiqueta(s, marca[0], marca[1:])) - lugares - set(az.CONECT) for s in clases}
+
+    def habla_de(sub, texto):
+        """Nombra a su protagonista y algo del hecho, o la mitad del hecho."""
+        n = _lo_dice(objeto[sub], texto)
+        return n and (n >= 2 and n * 2 >= len(objeto[sub]) or bool(nombres[sub] & set(az.nz(texto).split())))
+    out: Dict[int, str] = {}
+    for s, idxs in list(clases.items()):
+        # Las filas del mismo titular son una sola nota y se mueven juntas.
+        por_titular: Dict[str, List[int]] = defaultdict(list)
+        for i in idxs:
+            por_titular[az.nz(az._titulo_fila(rows[i], km))].append(i)
+        notas = [(az._titulo_fila(rows[ms[0]], km), ' '.join(
+            '%s %s' % (rows[i].get('Contexto analizado') or '', az._texto_fila(rows[i], km)[:1500]) for i in ms))
+            for ms in por_titular.values()]
+        filas = list(por_titular.values())
+        pedidas = {}
+        for k in notas_ajenas(s, notas, marca)[:12]:
+            # Los subtemas de los que la nota sí habla, el más parecido primero.
+            opciones = sorted((o for o in clases if o != s and habla_de(o, ' '.join(notas[k]))),
+                              key=lambda o: (-_lo_dice(az._contenido_discriminante(o), ' '.join(notas[k])), -len(clases[o])))[:6]
+            if opciones:
+                pedidas[k] = opciones
+        if not pedidas:
+            continue
+        otras = [t for k, (t, _x) in enumerate(notas) if k not in pedidas][:6]
+        pedido = 'SUBTEMA: «%s» (%d notas). Así son las demás:\n%s\n\nNOTAS POR DECIDIR:\n%s' % (
+            s, len(idxs), '\n'.join('- %s' % az.sq(t)[:160] for t in otras), '\n'.join(
+                'id=%d | TITULAR: %s | TEXTO: %s | DONDE SALE EL CLIENTE: %s | OTROS SUBTEMAS: %s' % (
+                    k, az.sq(notas[k][0])[:200], az.sq(az._texto_fila(rows[filas[k][0]], km))[:900],
+                    az.sq(rows[filas[k][0]].get('Contexto analizado') or '')[:600],
+                    ' / '.join('«%s»' % o for o in ops)) for k, ops in pedidas.items()))
+        try:
+            import motor_haiku as mh
+            txt = consulta(PROMPT_AJENAS.replace('__REGLA_UN_CASO__', mh.REGLA_UN_CASO), pedido) or ''
+            datos = json.loads(txt[txt.find('{'):txt.rfind('}') + 1]).get('notas') or []
+            for d in datos:
+                k = int(d.get('id'))
+                nuevo = next((o for o in pedidas.get(k, ()) if az.nz(o) == az.nz(str(d.get('sub_tema') or ''))), '')
+                for i in filas[k] if nuevo else ():
+                    rows[i]['Subtema_IA'] = out[i] = nuevo
+        except Exception:  # noqa: BLE001 - sin respuesta válida la nota se queda
+            continue
     return out
 
 

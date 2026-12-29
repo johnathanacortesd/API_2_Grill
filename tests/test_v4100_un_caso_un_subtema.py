@@ -115,7 +115,8 @@ CUERPO = ('Murió en Tunja monseñor Noel, amigo de esta casa. Tuve una amistad 
 @pytest.mark.parametrize('sub,titulo,cuerpo,falta', [
     ('Diagnóstico de paciente en Tunja', 'Monseñor Noel en presencia de Dios', CUERPO, 'Noel'),
     ('Diagnóstico de monseñor Noel', 'Monseñor Noel en presencia de Dios', CUERPO, ''),
-    ('Campaña de salud visual', 'Monseñor Noel en presencia de Dios', CUERPO, ''),            # no deja a nadie sin nombre
+    ('Campaña de salud visual', 'Dios recibe hoy a Monseñor Noel en Tunja', CUERPO, ''),      # no deja a nadie sin nombre
+    ('Campaña de salud visual', 'Monseñor Noel en presencia de Dios', CUERPO, 'Noel'),        # v4.101: abre el titular
     ('Diagnóstico de paciente en Tunja', 'Monseñor Noel en presencia de Dios', 'Otro texto.', ''),
     ('Diagnóstico de paciente en Tunja', 'Clínica Andina en la mira', CUERPO, ''),            # la marca no cuenta
 ])
