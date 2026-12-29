@@ -81,6 +81,7 @@ def _defaults() -> dict:
         "consolidar_hechos": True,     # un subtema por hecho en todo el dossier
         "detectar_foto_relacionado": True,   # Foto y No aplica / Cont relacionado
         # v4.96: [{empresa, exige, nombre, junto_a, excluye, tono, subtema, motivos}]
+        # v4.102: `alias`: cuenta como la marca solo en las filas de esa empresa
         "reglas_menciones": [],        # la nota debe hablar de la empresa de su fila
     }
 
@@ -133,7 +134,7 @@ def validar_perfil(data: dict) -> list:
             or not isinstance(r.get("motivos") or {}, dict)
             or not r.get("exige") or any(
                 not isinstance(r.get(k) or [], list) or any(not isinstance(x, str) for x in r.get(k) or [])
-                for k in ("exige", "nombre", "junto_a", "excluye")) for r in rm):
+                for k in ("exige", "alias", "nombre", "junto_a", "excluye")) for r in rm):
         errores.append("'reglas_menciones' debe ser una lista de {empresa, exige: [textos], ...}")
     for campo in ("tono_por_lectura", "evidencia_sobre_pkl", "consolidar_hechos", "detectar_foto_relacionado"):
         if not isinstance(d[campo], bool):

@@ -42,6 +42,14 @@ El acceso a la interfaz de producción está resguardado mediante autenticación
 
 ## 🚀 Funcionalidades
 
+### Alias que solo valen en una empresa (v4.102)
+
+En Fundación Santa Fe, «centro hospitalario» es el cliente si «Menciones - Empresa» dice «Centro Hosp. Serena del Mar - Fundación Santa Fe». En las demás notas puede ser cualquier hospital, así que no es un alias general. Va en `alias`, dentro de la regla de esa empresa (`reglas_menciones` del perfil):
+
+- la nota ya no queda «No aplica» si solo dice «centro hospitalario»;
+- esa oración se añade al `Contexto analizado` si es la única que nombra al hospital;
+- cuenta como la marca al buscar evidencia de tono («el centro hospitalario fue reconocido…»), con PKL, sin PKL y en modo solo PKL.
+
 ### El subtema dice quién y qué (v4.101)
 
 Sale de revisar una corrida real de 321 notas con la v4.100. El código solo señala el subtema sospechoso; decide el modelo, que lee el comienzo de las notas, y el código valida la respuesta. El tono no cambia.
@@ -101,7 +109,7 @@ Si un subtema nombra una reacción («Desmentido de…», «Respuesta de…», �
 
 ```json
 "reglas_menciones": [{"empresa": "Centro Hosp. Serena del Mar", "exige": ["Hospital Serena del Mar"],
-  "nombre": ["Serena del Mar"], "junto_a": ["hospital", "clínica"], "excluye": ["Fundación Serena del Mar"],
+  "alias": ["centro hospitalario"], "nombre": ["Serena del Mar"], "junto_a": ["hospital", "clínica"], "excluye": ["Fundación Serena del Mar"],
   "tono": "No aplica", "subtema": "Sin mención a hospital", "motivos": {}}]
 ```
 
