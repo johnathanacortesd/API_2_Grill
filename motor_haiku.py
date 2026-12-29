@@ -792,6 +792,11 @@ RUBRICA_SUBTEMA = """Cómo se redacta un SUBTEMA preciso:
 3. Prueba de precisión: si el rótulo le sirve igual a OTRA noticia distinta del lote, le falta el dato distintivo; si solo le sirve a UN medio (trae una cita, una cifra menor o un detalle anecdótico), le sobra detalle. Dos notas del mismo hecho deben poder llevarlo palabra por palabra.
 4. Protagonista: si los titulares giran en torno a una persona, empresa o caso con nombre, el subtema lleva ese nombre, no su cargo, cuántos son ni solo la ciudad: "Muerte de Ana Ruiz por intoxicación", no "Muertes de dos estudiantes"; "Críticas de Pedro Páramo contra Luis Mora", no "Críticas contra presidente". Un expresidente no es el presidente."""
 
+# v4.100 (regla del usuario): un caso = un subtema. La misma regla para el agente que
+# clasifica, el revisor y el evaluador: antes el evaluador, que pide «el mismo
+# momento», separaba el desmentido de la denuncia.
+REGLA_UN_CASO = """UN CASO = UN SUBTEMA. Un caso que avanza es UN solo hecho aunque cambien el día, quién habla o el ángulo: la denuncia y sus detalles, quien la desmiente, la investiga o responde por ella, y el desenlace. Ej.: "Fiscalía denuncia un plan contra Ana Ruiz", "La familia de Ana Ruiz niega ese plan" y "Exasesor responde a la familia por el supuesto plan" llevan el MISMO subtema, el del hecho que dio origen al caso ("Denuncia de presunto plan contra Ana Ruiz"). También el anuncio de un evento, su realización y su balance. NO son el mismo caso dos asuntos distintos de la misma persona o entidad (su homenaje, su candidatura, otro proceso)."""
+
 SYSTEM_PROMPT = """<rol>
 Eres un analista de monitoreo de medios que clasifica noticias en español de Colombia. Tu trabajo lo usa un equipo que entrega informes a instituciones, así que la consistencia entre filas importa tanto como acertar cada una.
 </rol>
@@ -845,7 +850,7 @@ Si el pedido trae un bloque <criterio_tono>, ese criterio del cliente MANDA en l
 
 Consistencia, en este orden:
 1. Agrupa las noticias que cuentan el mismo hecho ("igual_a" ya junta títulos idénticos: esas filas no se clasifican, heredan).
-2. A cada grupo dale exactamente el mismo SUBTEMA: es el hecho, no el papel del cliente. Reutiliza un subtema existente cuando el hecho sea el mismo. El TONO va aparte y se decide nota por nota: en el mismo hecho, la nota que destaca una acción del cliente es Positivo y la que solo lo menciona es Neutro. Un caso que avanza (el ataque, las reacciones, la muerte de la víctima) es un solo hecho, nombrado por el caso completo.
+2. A cada grupo dale exactamente el mismo SUBTEMA: es el hecho, no el papel del cliente. Reutiliza un subtema existente cuando el hecho sea el mismo. El TONO va aparte y se decide nota por nota: en el mismo hecho, la nota que destaca una acción del cliente es Positivo y la que solo lo menciona es Neutro. Un caso que avanza (el ataque, las reacciones, la muerte de la víctima) es un solo hecho, nombrado por el caso completo. __REGLA_UN_CASO__
 3. Cuando guardar_clasificacion diga "Faltan por clasificar: 0", llama candidatos_consistencia con desde=0. Si total es 0, terminas. Si no, lanza el ayudante revisor-subtemas con Agent pasándole solo el rango de grupos (desde y cuántos): él ya conoce al cliente, sus alias, voceros y el criterio del tono. Si hay más de 30 grupos, lanza dos en paralelo, cada uno con su mitad. Con sus correcciones llama UNA vez guardar_clasificacion solo con las filas que cambian. No repitas la revisión. (Después, un auditor de tono independiente revisa por su cuenta los tonos de riesgo: no es tarea tuya.)
 </como_trabajas>
 
@@ -867,6 +872,7 @@ except Exception:  # pragma: no cover
     _REGLAS_GRILL = ""
 SYSTEM_PROMPT = (SYSTEM_PROMPT.replace("__REGLAS_SUBTEMA__", _REGLAS_GRILL)
                  .replace("__RUBRICA_SUBTEMA__", RUBRICA_SUBTEMA)
+                 .replace("__REGLA_UN_CASO__", REGLA_UN_CASO)
                  .replace("__RUBRICA_TONO__", RUBRICA_TONO))
 
 REGLAS_FORMA_REVISOR = (
@@ -887,6 +893,7 @@ PROMPT_REVISOR = (
     "si coinciden las cuatro cosas: el mismo evento, los mismos actores, el mismo lugar y el mismo "
     "momento (fecha, edición o cifra). Mismo tema general, misma entidad o mismo medio NO es el "
     "mismo hecho. Nunca fusiones solo porque los subtemas comparten palabras.\n"
+    "Excepción que MANDA sobre lo anterior: " + REGLA_UN_CASO + "\n"
     "TAREA 2, subtema preciso.\n"
     "- Si es el mismo hecho: todas las filas llevan UN solo subtema, el que mejor pasa la prueba de "
     "precisión (reutiliza uno existente antes de escribir otro). El tono NO se iguala.\n"

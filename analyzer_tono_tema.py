@@ -50,7 +50,8 @@ from precision_marca import (  # v4.95 (importa este módulo de forma perezosa)
     accion_explicita, corregir_con_evidencia, garantizar_reconocimiento, mencion_de_lugar, nombrar_por_mayoria,
     oraciones_de_marca, reconocimiento_explicito, contexto_para_modelo,
     grupos_con_rotulo_fijo, guia_rotulos, motivo_alarma, regla_fija_aplica, restituir_rotulos,
-    rotulo_valido, senales_tono, sugerencias_tono, unir_subtemas_vecinos)
+    rotulo_valido, senales_tono, separados_por_mayoria, sugerencias_tono,
+    unir_reaccion_con_su_caso, unir_subtemas_vecinos)
 from catalogo_tono_tema import (
     CRITERIOS_TONO, CUBO_PROHIBIDO, EJEMPLOS, EJEMPLOS_SECTOR, EJEMPLOS_TEMA, MAX_PAL, META_CUBO,
     MIN_PAL, REGLAS_SUBTEMA, REGLAS_TEMA, TEMA_MAX_PAL, TEMA_MIN_PAL, TEMAS_EJEMPLO_BUENOS,
@@ -494,7 +495,7 @@ MODELO_DEFECTO = "gpt-6-luna"
 # v4.53: sello del analizador. El encabezado de la app lo muestra junto a
 # APP_VERSION; si el despliegue muestra un sello distinto (o "sin-sello"),
 # el contenedor NO corre este archivo aunque el encabezado diga otra versión.
-ANALYZER_BUILD = "v4.99-evidencia-y-protagonista"  # v4.99: evidencia literal sobre el PKL de tono, subtema con su protagonista y vuelta de subtemas vecinos; v4.98: el subtema nombra lo que cuenta la mayoría de sus notas; v4.97: reconocimiento explícito = Positivo y segunda vuelta de hechos; v4.96: los Neutros con señales se releen y reglas por empresa; v4.95: la lectura manda en el tono y un subtema por hecho (v4.89: fusión por cuerpo, agrupación PKL, cachés, tema por subtema y lugares; v4.88: forma del subtema)
+ANALYZER_BUILD = "v4.100-un-caso-un-subtema"  # v4.100: la denuncia, su desmentido y las respuestas llevan un subtema; v4.99: evidencia literal sobre el PKL de tono, subtema con su protagonista y vuelta de subtemas vecinos; v4.98: el subtema nombra lo que cuenta la mayoría de sus notas; v4.97: reconocimiento explícito = Positivo y segunda vuelta de hechos; v4.96: los Neutros con señales se releen y reglas por empresa; v4.95: la lectura manda en el tono y un subtema por hecho (v4.89: fusión por cuerpo, agrupación PKL, cachés, tema por subtema y lugares; v4.88: forma del subtema)
 # v4.53: solo cambia el sello (la lógica del analizador no se toca en esta versión;
 # el cambio es de interfaz).
 JEV_URL_DEFECTO = "https://api.typesafe.ai/v1/systemone"
@@ -10225,9 +10226,8 @@ def enrich_rows_with_ai(
             def _consulta(_s, _u):
                 return llamar_llm(cfg, [{'role': 'system', 'content': _s},
                                         {'role': 'user', 'content': _u}], max_tokens=6000, uso=uso)
-        _sep = [frozenset((mapa.get(a), mapa.get(b))) for a, b in
-                (tuple(p) for p in (_eval_estado.get('pares') or ()) if len(p) == 2)
-                if mapa.get(a) != mapa.get(b)]
+        _sep = separados_por_mayoria(_ev.pares_de_filas(_eval_estado), {
+            i: g for i, g in mapa.items() if g and not rows[i].get('is_duplicate')}) if _eval_dec else []
         _hechos = consolidar_hechos(cfg, grupos, etiquetas, _consulta, separados=_sep,
                                     omitir=_rotulo_fijo, workers=workers)
         for _d in _eval_dec:
@@ -10649,10 +10649,15 @@ def enrich_rows_with_ai(
         import motor_haiku as _mhr
         _intocables += sorted(_mhr.rotulos_permitidos_de(cfg['guia_subtema']))
         # v4.99: los subtemas que se parecen se comparan otra vez, de a pares.
-        # Lo que el evaluador separó sigue separado.
+        # Lo que el evaluador separó sigue separado, si separó la mayoría de las
+        # notas de los dos lados. v4.100: antes, la reacción va con su caso.
+        _ULTIMO_RESUMEN.pop('reacciones_unidas_a_su_caso', None)
+        _rea = unir_reaccion_con_su_caso(rows, terminos_marca, _intocables)
+        if _rea:
+            _ULTIMO_RESUMEN['reacciones_unidas_a_su_caso'] = _rea
         if not _todo_en_memoria:
             _vec = unir_subtemas_vecinos(rows, km, cfg, _consulta_nombre, _intocables,
-                                         separadas=[tuple(p) for p in (_eval_estado.get('pares') or ())])
+                                         separadas=_ev.pares_de_filas(_eval_estado) if _eval_dec else ())
             if _vec:
                 _ULTIMO_RESUMEN['subtemas_vecinos_unidos'] = _vec
         _ren = nombrar_por_mayoria(rows, km, _consulta_nombre, brand, _intocables,

@@ -21,6 +21,10 @@ mostrar un resultado propio o quedar acusada sin respuesta. Nunca cambia un
 tono por su cuenta. `aplicar_reglas_menciones` exige que la nota hable de la
 empresa de su «Menciones - Empresa» (perfil: `reglas_menciones`).
 
+v4.100 — Un caso = un subtema: la reacción va con su caso (`unir_reaccion_con_su_
+caso`) y un par suelto que separó el evaluador no impide unir dos subtemas
+(`separados_por_mayoria`).
+
 v4.99 — Evidencia literal también sobre el PKL de tono (`corregir_con_evidencia`):
 la marca como punto de referencia de una obra o la suspensión de su servicio no
 son Positivo. El subtema nombra a su protagonista (`protagonista_ausente`) y los
@@ -667,7 +671,7 @@ def bloques_mismo_pasaje(rows: Sequence[dict], filas: Sequence[int], mapa: Dict[
 REGLA_HECHOS = (
     'AGRUPACIÓN POR HECHO (vale para todo cliente y prima sobre cualquier otra indicación de agrupación): las '
     'notas del mismo hecho llevan EXACTAMENTE el mismo sub-tema aunque cambien el medio, el titular, las '
-    'palabras, el ángulo, el vocero o el tono. Un hecho que avanza (anuncio, reacciones, desenlace) se nombra '
+    'palabras, el ángulo, el vocero o el tono. Un hecho que avanza (anuncio o denuncia, desmentido, respuestas, desenlace) se nombra '
     'completo, no por una etapa. Hechos distintos que solo comparten la entidad, la ciudad, el sector o '
     'palabras clave llevan sub-temas distintos. El sub-tema nombra el caso con su protagonista (persona, '
     'programa, obra o lugar), no con una cifra o un detalle. Si la nota es un resumen de titulares o un '
@@ -766,6 +770,24 @@ def _copia_literal(s: str, titulos: Sequence[str]) -> bool:
     return any(t and (mh._similitud(' '.join(sub), mh._simple(t)) >= 0.90
                       or mh._corrida_contigua(sub, mh._toks(t)) >= max(3, 0.85 * len(sub)))
                for t in titulos)
+
+
+def separados_por_mayoria(pares: Sequence[Sequence[int]], grupo_de: Dict[int, int]) -> List[frozenset]:
+    """Los pares de grupos que el evaluador separó de verdad: más de la mitad de
+    sus pares de notas. Un par suelto entre un grupo de 32 y otro de 18 no
+    impide unirlos (un caso = un subtema); entre dos notas sí."""
+    tam = Counter(g for g in grupo_de.values() if g)
+    cuenta: Counter = Counter()
+    for p in {frozenset(p) for p in pares}:
+        gs = frozenset(grupo_de.get(i) for i in p)
+        if len(gs) == 2 and None not in gs:
+            cuenta[gs] += 1
+    out = []
+    for gs, n in cuenta.items():
+        a, b = gs
+        if n * 2 > tam[a] * tam[b]:
+            out.append(gs)
+    return out
 
 
 def consolidar_hechos(cfg: dict, grupos: Sequence[dict], etiquetas: Dict[int, dict],
@@ -954,13 +976,16 @@ _REACCIONES = tuple((re.compile(r'^(?:%s)\b' % a), re.compile(r'\b(?:%s)' % b)) 
     (r'respuestas?|replicas?|aclaracion(?:es)?|defensa', r'respond\w+|respuesta|replic\w+|aclar\w+|defiend\w+|defendi\w+'
                                                          r'|rompio el silencio|se pronunci\w+|explic\w+|contest\w+'),
     (r'reaccion(?:es)?|rechazos?|repudio', r'reaccion\w*|rechaz\w+|repudi\w+|conden\w+|lament\w+|solidari\w+'),
+    # Vagos: no dicen qué pasó («Debate sobre plan contra Ana Ruiz»).
+    (r'(?:debates?|polemicas?|controversias?|discusion(?:es)?) (?:sobre|por|en torno|alrededor)',
+     r'debat\w+|polemic\w+|controver\w+|discut\w+|discusion\w*'),
 ))
 MIN_NOTAS_NOMBRE = 3
 MAX_NOMBRES = 25
 
 PROMPT_NOMBRE = (
     'Eres editor de un monitoreo de medios en Colombia. Un grupo de notas del MISMO hecho lleva un subtema que solo '
-    'describe a una minoría de ellas (una reacción o una etapa). Escribe un subtema que les sirva a TODAS: nombra el '
+    'describe a una minoría de ellas (una reacción, una etapa) o no dice qué pasó («Debate sobre…»). Escribe un subtema que les sirva a TODAS: nombra el '
     'hecho que dio origen al caso, con su protagonista. Ej.: si 30 notas cuentan la denuncia de un plan contra Ana '
     'Ruiz y 10 el desmentido, «Denuncia de presunto plan contra Ana Ruiz», no «Desmentido del plan». Frase nominal '
     'completa de 3 a 8 palabras, sin comas ni paréntesis; no empieza con verbo ni número; no copia un titular; no '
@@ -1006,20 +1031,38 @@ def lugares_de(textos: Sequence[str]) -> Set[str]:
     return {n for n, k in en.items() if k >= 2 and k * 10 >= total[n]}
 
 
+def _nombres_con_apoyo(titular: str, cuerpo: str) -> Set[str]:
+    """Palabras del titular que también en el cuerpo van siempre con mayúscula,
+    dos o más veces en mitad de una oración: son nombres propios aunque el
+    titular lleve casi todo en mayúsculas («Monseñor Noel en presencia de Dios»)."""
+    az = _az()
+    out = set()
+    for w in set(re.findall(r'\b[A-ZÁÉÍÓÚÑ][\wáéíóúñü]{2,}', str(titular or ''))):
+        if az.nz(w) not in az.CONECT and not re.search(r'\b%s\b' % re.escape(w.lower()), cuerpo) \
+                and len(re.findall(r'(?<=[a-záéíóúñü,] )%s\b' % re.escape(w), cuerpo)) >= 2:
+            out.add(az.nz(w))
+    return out
+
+
 def protagonista_ausente(sub: str, titulares: Sequence[str], marca: Sequence[str] = (),
-                         lugares: Sequence[str] = ()) -> str:
+                         lugares: Sequence[str] = (), cuerpo: str = '') -> str:
     """El nombre propio que sale en la mayoría de los titulares distintos y que
     el subtema no trae («Ana Ruiz» en «Muertes de dos estudiantes por
     talio»), o ''. No cuenta un lugar («en Bogotá»), la marca, ni un subtema que
     ya nombra a otro protagonista igual de frecuente, salvo que además deje un
-    cargo sin nombre («Denuncias de X contra presidente»)."""
+    cargo sin nombre («Denuncias de X contra presidente»). Con un solo titular
+    solo mira los subtemas que dicen «paciente», «joven» o un cargo sin ningún
+    nombre, y el nombre tiene que estar también en el `cuerpo`."""
     az = _az()
     tits = [t for _k, t in {az.nz(t): str(t) for t in titulares if str(t or '').strip()}.items()]
-    if len(tits) < 2:
+    uno = len(tits) < 2
+    if not tits or uno and not (cuerpo and _CARGO_SIN_NOMBRE.search(az.nz(sub))):
         return ''
     propias = {w for m in marca for w in az.nz(m).split()} | _NO_PROTAGONIZA | set(lugares)
     siglas = {az.nz(w) for t in tits for w in re.findall(r'\b[A-ZÁÉÍÓÚÑ]{2,4}\b', t)}
-    nombres = {n for t in tits for n in az._nombres_propios_titular(t)} - propias - siglas
+    nombres = {n for t in tits for n in (
+        _nombres_con_apoyo(t, cuerpo) if uno else az._nombres_propios_titular(t) or _nombres_con_apoyo(t, cuerpo))}
+    nombres -= propias | siglas
     if not nombres:
         return ''
     norm = [az.nz(t) for t in tits]
@@ -1032,9 +1075,14 @@ def protagonista_ausente(sub: str, titulares: Sequence[str], marca: Sequence[str
                 lugar[n] += bool(re.search(r'\b(?:en|desde|hacia)\s+(?:el\s+|la\s+)?' + re.escape(n) + r'(?![a-z0-9])', t))
     s = az.nz(sub)
     en_rotulo = {n for n in nombres if az.raiz(n) in {az.raiz(w) for w in s.split()}}
-    ya = max([veces[n] for n in en_rotulo if lugar[n] * 2 < veces[n]
+    if uno and en_rotulo:
+        return ''
+    # «Sede deportiva en La Ciudad Soñada»: el nombre completo es el lugar.
+    sitio = {w for m in re.finditer(r'\b(?:en|desde|hacia)\s+(?:(?:el|la|los|las)\s+)?'
+                                    r'((?:[A-ZÁÉÍÓÚÑ]\w+\s*)+)', str(sub or '')) for w in az.nz(m.group(1)).split()}
+    ya = max([veces[n] for n in en_rotulo - sitio if lugar[n] * 2 < veces[n]
               and not re.search(r'\b(?:en|desde|hacia)\s+(?:el\s+|la\s+)?' + re.escape(n), s)] or [0])
-    minimo = max(2, -(-3 * len(tits) // 5))
+    minimo = 1 if uno else max(2, -(-3 * len(tits) // 5))
     faltan = {n for n in nombres - en_rotulo if veces[n] >= minimo and lugar[n] * 2 < veces[n]}
     if not faltan or ya >= max(veces[n] for n in faltan) and not _CARGO_SIN_NOMBRE.search(s):
         return ''
@@ -1048,6 +1096,9 @@ def protagonista_ausente(sub: str, titulares: Sequence[str], marca: Sequence[str
                 if en_rotulo & set(pals):
                     return ''
                 corrida = ' '.join(w for w in m.group(0).split() if az.nz(w) in nombres or w in ('de', 'la'))
+                if uno:     # gana el que más nombra el cuerpo
+                    mejor[corrida] = sum(cuerpo.count(w) for w in corrida.split() if az.nz(w) in nombres)
+                    continue
                 mejor[re.sub(r'^(?:(?:de|la)\s+)+|(?:\s+(?:de|la))+$', '', corrida)] += 1
     return max(mejor, key=lambda x: (mejor[x], len(x))) if mejor else ''
 
@@ -1055,8 +1106,9 @@ def protagonista_ausente(sub: str, titulares: Sequence[str], marca: Sequence[str
 def nombrar_por_mayoria(rows: List[dict], km: dict, consulta: Optional[Callable[[str, str], str]],
                         marca: str = '', protegidos: Sequence[str] = (), aliases: Sequence[str] = ()) -> Dict[str, str]:
     """{subtema anterior: nuevo}. Solo cambia el NOMBRE de un subtema, en todas
-    sus filas: nunca qué notas van juntas. Nunca lanza. Dos motivos: nombra una
-    reacción que está en la minoría de las notas, o calla a su protagonista."""
+    sus filas: nunca qué notas van juntas. Nunca lanza. Tres motivos: nombra una
+    reacción que está en la minoría de las notas, no dice qué pasó («Debate
+    sobre…») o calla a su protagonista."""
     from concurrent.futures import ThreadPoolExecutor
     az = _az()
     fuera = {az.nz(x) for x in protegidos} | {'', '-', az.nz(SUB_FOTO), az.nz(SUB_RELACIONADO)}
@@ -1073,7 +1125,8 @@ def nombrar_por_mayoria(rows: List[dict], km: dict, consulta: Optional[Callable[
         titulares = [az._titulo_fila(rows[i], km) for i in idxs]
         minoria = reaccion_minoritaria(actual, titulares) if len(idxs) >= MIN_NOTAS_NOMBRE else None
         falta = '' if minoria or not consulta else protagonista_ausente(
-            actual, titulares, [marca] + list(aliases), lugares)
+            actual, titulares, [marca] + list(aliases), lugares,
+            cuerpo=' '.join(az._texto_fila(rows[i], km)[:6000] for i in idxs[:3]))
         if minoria or falta:
             casos.append((s, idxs, actual, titulares, minoria, falta))
     casos = sorted(casos, key=lambda c: -len(c[1]))[:MAX_NOMBRES]
@@ -1082,8 +1135,8 @@ def nombrar_por_mayoria(rows: List[dict], km: dict, consulta: Optional[Callable[
         _s, _idxs, actual, titulares, minoria, falta = caso
         if not consulta:
             return ''
-        motivo = ('solo describe %d de %d notas' % minoria if minoria
-                  else 'no nombra a %s, que sale en la mayoría de los titulares' % falta)
+        motivo = ('solo describe %d de %d notas' % minoria if minoria else 'no nombra a %s, que sale en %s' % (
+            falta, 'la mayoría de los titulares' if len({az.nz(t) for t in titulares}) > 1 else 'el titular'))
         try:
             txt = consulta(PROMPT_NOMBRE if minoria else PROMPT_PROTAGONISTA, 'SUBTEMA ACTUAL: «%s» (%s)\nTITULARES:\n%s' % (
                 actual, motivo, '\n'.join('- %s' % az.sq(t)[:180] for t in list(dict.fromkeys(titulares))[:50]))) or ''
@@ -1099,10 +1152,12 @@ def nombrar_por_mayoria(rows: List[dict], km: dict, consulta: Optional[Callable[
     for (s, idxs, actual, titulares, minoria, falta), propuesta in zip(casos, propuestas):
         todo = ' '.join('%s %s' % (t, str(rows[i].get('Contexto analizado') or '')[:1500])
                         for t, i in zip(titulares, idxs))
-        # Respaldo sin modelo: «Desmentido de X» -> «Caso de X».
+        # Respaldo sin modelo: «Desmentido de X» o «Debate sobre X» -> «Caso de X».
         m = re.match(r'(?:desmentidos?|negaci[oó]n)\s+(del?\s+.+)$', actual, re.I) if minoria else None
+        v = re.match(r'(?:debates?|pol[eé]micas?|controversias?|discusi[oó]n(?:es)?)\s+(?:sobre|por)\s+(.+)$',
+                     actual, re.I) if minoria else None
         nombre = set(az.nz(falta).split()) - {'de', 'la'}
-        for nuevo in (propuesta, 'Caso ' + m.group(1) if m else ''):
+        for nuevo in (propuesta, 'Caso ' + m.group(1) if m else '', 'Caso de ' + v.group(1) if v else ''):
             if nuevo and rotulo_valido(nuevo) and not reaccion_minoritaria(nuevo, titulares) \
                     and az.nz(nuevo) not in clases and not _copia_literal(nuevo, titulares) \
                     and (not falta or nombre & set(az.nz(nuevo).split())) \
@@ -1163,6 +1218,45 @@ def pares_vecinos(grupos: Sequence[dict], etiquetas: Dict[int, dict], marca: Seq
     return [(a, b) for _p, a, b in sorted(out, reverse=True)[:MAX_PARES_VECINOS]]
 
 
+_REACCION_AL_CASO = re.compile(
+    r'^(?:debates?|polemicas?|controversias?|discusion(?:es)?|desmentidos?|negacion|respuestas?|replicas?|aclaracion(?:es)?'
+    r'|reaccion(?:es)?|rechazos?)\s+(?:sobre|por|del?|al?|ante|frente a|en torno a|contra)\s+')
+_INICIO_DE_CASO = re.compile(
+    r'^(?:(?:denuncias?|revelacion(?:es)?|investigacion|anuncio|acusacion(?:es)?|alertas?)\s+(?:sobre|por|del?|contra)\s+)?')
+
+
+def unir_reaccion_con_su_caso(rows: List[dict], marca: Sequence[str] = (),
+                              protegidos: Sequence[str] = ()) -> Dict[str, str]:
+    """{subtema de la reacción: subtema del caso}. «Debate sobre plan contra Ana
+    Ruiz» y «Denuncia de plan contra Ana Ruiz» dicen lo mismo salvo la primera
+    palabra: es un caso, no dos (regla del usuario). No consulta al modelo.
+    Pide tres palabras distintivas iguales, una de ellas un nombre propio."""
+    az = _az()
+    fuera = {az.nz(x) for x in protegidos} | {'', '-', az.nz(SUB_FOTO), az.nz(SUB_RELACIONADO)}
+    clases: Dict[str, List[int]] = defaultdict(list)
+    for i, r in enumerate(rows):
+        s = str(r.get('Subtema_IA') or '').strip()
+        if az.nz(s) not in fuera and not r.get('is_duplicate'):
+            clases[s].append(i)
+
+    def objeto(s, patron):
+        resto = patron.sub('', az.nz(s), count=1)
+        return frozenset(az._contenido_discriminante(resto) - {'contra', 'presunto', 'supuesto'})
+    casos = {s: objeto(s, _INICIO_DE_CASO) for s in clases if not _REACCION_AL_CASO.match(az.nz(s))}
+    out = {}
+    for s in [s for s in clases if s not in casos]:
+        que = objeto(s, _REACCION_AL_CASO)
+        nombres = {az.raiz(n) for n in az._nombres_propios_en_etiqueta(s, marca[0] if marca else '', list(marca[1:]))}
+        if len(que) < 3 or not nombres & {az.raiz(w) for w in que}:
+            continue
+        iguales = [c for c, o in casos.items() if o == que]
+        if iguales:
+            out[s] = max(iguales, key=lambda c: len(clases[c]))
+            for i in clases[s]:
+                rows[i]['Subtema_IA'] = out[s]
+    return out
+
+
 def unir_subtemas_vecinos(rows: List[dict], km: dict, cfg: dict, consulta: Optional[Callable[[str, str], str]],
                           protegidos: Sequence[str] = (), separadas: Sequence[Sequence[int]] = ()) -> Dict[str, str]:
     """{subtema anterior: subtema del hecho}. La vuelta final de
@@ -1192,9 +1286,9 @@ def unir_subtemas_vecinos(rows: List[dict], km: dict, cfg: dict, consulta: Optio
         grupos = [g for g in grupos if g['grupo'] in en_par]
         antes = {g['grupo']: etiquetas[g['grupo']]['sub_tema'] for g in grupos}
         de_fila = {i: g['grupo'] for g in grupos for i in g['idxs']}
-        sep = [frozenset((de_fila[a], de_fila[b])) for a, b in (tuple(p) for p in separadas if len(p) == 2)
-               if a in de_fila and b in de_fila and de_fila[a] != de_fila[b]]
-        pregunta = '\nPARES POR DECIDIR (¿cuentan el MISMO HECHO? Compartir la persona o el tema no basta):\n' + '\n'.join(
+        sep = separados_por_mayoria(separadas, de_fila)
+        pregunta = '\nPARES POR DECIDIR (¿cuentan el MISMO CASO? La denuncia, su desmentido, las respuestas y el ' \
+                   'desenlace son un caso; compartir solo la persona o el tema no basta):\n' + '\n'.join(
             '- %d y %d' % p for p in pares)
         hechos = consolidar_hechos(cfg, grupos, {g: etiquetas[g] for g in antes}, lambda s, u: consulta(s, u + pregunta),
                                    separados=sep, lote_de={g: g for g in antes})
