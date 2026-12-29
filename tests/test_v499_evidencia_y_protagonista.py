@@ -130,6 +130,51 @@ def test_el_perfil_puede_dejar_mandar_solo_al_pkl(monkeypatch):
     assert pc.validar_perfil({'brand': 'A', 'evidencia_sobre_pkl': 'no'})
 
 
+def test_solo_pkl_sin_ia_tambien_corrige(monkeypatch):
+    import io
+    import pipeline
+    from openpyxl import Workbook, load_workbook
+
+    def correr(**k):
+        wb = Workbook()
+        wb.active.append(['ID Noticia', 'Título', 'Resumen - Aclaracion', 'Medio', 'Fecha'])
+        for i, n in enumerate(NOTAS):
+            wb.active.append([str(i), n['Título'], n['Resumen - Aclaracion'], 'Prensa', '2026-09-0%d' % (i + 1)])
+        buf = io.BytesIO()
+        wb.save(buf)
+        monkeypatch.setattr(pipeline, '_load_optional_pkl_models', lambda cfg: (_Pkl(), None))
+        res = pipeline.process_dossier(io.BytesIO(buf.getvalue()), {}, {}, ai_config=dict(
+            {'enabled': False, 'brand': 'Clínica Andina', 'aliases': ['Andina'], 'voceros': []}, **k))
+        cab, *filas = load_workbook(io.BytesIO(res['output_data']), read_only=True).active.iter_rows(values_only=True)
+        return res, {str(d['ID Noticia']): d['Tono_IA'] for d in (dict(zip(cab, f)) for f in filas)}
+    res, tonos = correr()
+    assert tonos == {'0': 'Neutro', '1': 'Positivo'}
+    assert res['analisis']['evidencia_sobre_pkl'] == {'corregidas': 1, 'por_revisar': 0}
+    assert [x['id'] for x in res['analisis']['para_revisar']] == ['0']
+    assert correr(evidencia_sobre_pkl=False)[1] == {'0': 'Positivo', '1': 'Positivo'}
+    assert correr(brand='')[1] == {'0': 'Positivo', '1': 'Positivo'}      # sin marca no hay evidencia que medir
+
+
+def test_solo_pkl_mide_hacia_la_marca_de_cada_fila():
+    import pipeline
+    km = dict(KM, menciones='Menciones - Empresa')
+    x = 'Fueron reconocidos el colegio y la Clínica Andina. También asistió Hospital Boreal.'
+    rows = [_fila('Premios', x, **{'Menciones - Empresa': m}) for m in ('Clínica Andina', 'Hospital Boreal')]
+    pipeline.evidencia_solo_pkl(rows, km, {'brand': 'Clínica Andina; Hospital Boreal', 'aliases': []})
+    assert [r['Tono_IA'] for r in rows] == ['Positivo', 'Neutro']
+
+
+def test_solo_pkl_no_premia_a_la_empresa_equivocada():
+    import pipeline
+    km = dict(KM, menciones='Menciones - Empresa')
+    p = pc.cargar_perfil('fundacion_santa_fe')
+    emp = {'Menciones - Empresa': 'Centro Hosp. Serena del Mar - Fundación Santa Fe'}
+    rows = [_fila('Premios ambientales', 'Novus y la Fundación Serena del Mar recibieron el reconocimiento en biodiversidad.', **emp),
+            _fila('Premios de salud', 'El Hospital Serena del Mar recibió el reconocimiento en calidad.', **emp)]
+    pipeline.evidencia_solo_pkl(rows, km, dict(pc.precision_de(p), brand=p['brand'], aliases=p['aliases'], voceros=p['voceros']))
+    assert [r['Tono_IA'] for r in rows] == ['Neutro', 'Positivo']
+
+
 def test_sin_pkl_el_punto_de_referencia_va_al_auditor(monkeypatch):
     vistos = {}
 

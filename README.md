@@ -52,7 +52,7 @@ Sale de comparar un dossier real de Fundación Santa Fe (320 notas) con su resul
   - suspende, cierra o deja de prestar un servicio: Positivo → Neutro, y queda en «Para revisar» como posible Negativo;
   - una acusación sin respuesta de la marca no cambia el tono: solo se avisa.
 
-  Cada cambio aparece en «Para revisar» con la oración. Se apaga con `"evidencia_sobre_pkl": false` en el perfil.
+  Cada cambio aparece en «Para revisar» con la oración. Vale con Haiku, con Luna y en modo solo PKL. Se apaga con `"evidencia_sobre_pkl": false` en el perfil.
 - **Tono sin PKL.** El punto de referencia y la suspensión entran a la rúbrica y a las señales del auditor.
 - **El subtema nombra a su protagonista.** Si el nombre que sale en la mayoría de los titulares no está en el subtema («Muertes de dos estudiantes…», «… contra presidente»), el modelo lo reescribe y el código valida que el nombre quede (`protagonista_ausente`).
 - **Subtemas vecinos.** Al final, los subtemas que se parecen (mismo nombre propio, dos palabras distintivas o casi el mismo texto) se comparan otra vez en una sola consulta corta (`unir_subtemas_vecinos`). Lo que separó el evaluador sigue separado.
