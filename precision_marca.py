@@ -21,6 +21,10 @@ mostrar un resultado propio o quedar acusada sin respuesta. Nunca cambia un
 tono por su cuenta. `aplicar_reglas_menciones` exige que la nota hable de la
 empresa de su «Menciones - Empresa» (perfil: `reglas_menciones`).
 
+v4.102 — Alias que solo valen en las filas de una empresa (`alias` en
+`reglas_menciones`): «centro hospitalario» es el cliente en las notas de «Centro
+Hosp. Serena del Mar», no en las de la Fundación en Bogotá.
+
 v4.101 — El subtema nombra a quien es (`persona_equivocada`), lo que anuncia el
 titular (`detalle_secundario`) y qué evento fue («Debate regional sobre…» no lo
 dice); una nota de otro asunto que se coló en un caso vuelve a su subtema
@@ -498,7 +502,8 @@ def accion_explicita(textos: Sequence[str], terminos: Sequence[str]) -> str:
     return ''
 
 
-def garantizar_reconocimiento(rows: List[dict], km: dict, terminos: Sequence[str]) -> List[int]:
+def garantizar_reconocimiento(rows: List[dict], km: dict, terminos: Sequence[str],
+                              reglas: Sequence[dict] = ()) -> List[int]:
     """Regla del usuario: si la marca recibe un reconocimiento (o actúa de
     forma explícita, ver `accion_explicita`), la nota es Positivo. Solo sube Neutros; un Negativo (reconocimiento + crítica) queda."""
     az = _az()
@@ -508,7 +513,8 @@ def garantizar_reconocimiento(rows: List[dict], km: dict, terminos: Sequence[str
             continue
         textos = [az._titulo_fila(r, km), str(r.get(km.get('resumen', 'Resumen - Aclaracion')) or ''),
                   str(r.get('Contexto analizado') or '')]
-        if reconocimiento_explicito(textos, terminos) or accion_explicita(textos, terminos):
+        propios = list(terminos) + alias_de_fila(r, km, reglas)
+        if reconocimiento_explicito(textos, propios) or accion_explicita(textos, propios):
             r['Tono_IA'] = 'Positivo'
             out.append(i)
     return out
@@ -520,7 +526,8 @@ def _textos_de(r: dict, km: dict) -> Tuple[str, List[str]]:
         str(r.get('Contexto analizado') or '')]
 
 
-def corregir_con_evidencia(rows: List[dict], km: dict, terminos: Sequence[str]) -> List[dict]:
+def corregir_con_evidencia(rows: List[dict], km: dict, terminos: Sequence[str],
+                           reglas: Sequence[dict] = ()) -> List[dict]:
     """Con PKL de tono no hay lectura ni auditor: el PKL decide, salvo donde el
     texto dice LITERALMENTE otra cosa de la marca.
 
@@ -531,12 +538,14 @@ def corregir_con_evidencia(rows: List[dict], km: dict, terminos: Sequence[str]) 
 
     Devuelve [{fila, de, a, motivo, oracion}]; `a` == `de` es solo un aviso."""
     out = []
+    de_todos = list(terminos)
     for i, r in enumerate(rows):
         tono = r.get('Tono_IA')
         if r.get('is_duplicate') or tono not in _az().TONOS:
             continue
         tit, textos = _textos_de(r, km)
         todos = [tit] + textos
+        terminos = de_todos + alias_de_fila(r, km, reglas)
         nuevo, motivo, o = tono, '', ''
         if tono == 'Neutro':
             o = reconocimiento_explicito(todos, terminos) or accion_explicita(todos, terminos)
@@ -595,11 +604,45 @@ def _reglas_validas(reglas) -> List[dict]:
     return [r for r in reglas or [] if isinstance(r, dict) and r.get('empresa') and r.get('exige')]
 
 
-def cumple_regla_mencion(regla: dict, textos: Sequence[str]) -> bool:
-    """¿La nota habla de verdad de la empresa? Sí, si nombra algo de `exige`, o
-    si `nombre` sale en la misma oración que una palabra de `junto_a`."""
+def _es_de_la_empresa(regla: dict, r: dict, km: dict) -> bool:
     az = _az()
-    exige, nombre = _patron(regla.get('exige')), _patron(regla.get('nombre'))
+    return az.nz(regla['empresa']) in az.nz(str(
+        r.get(km.get('menciones', 'Menciones - Empresa')) or r.get('Menciones - Empresa') or ''))
+
+
+def alias_de_fila(r: dict, km: dict, reglas: Sequence[dict]) -> List[str]:
+    """Palabras que cuentan como la marca solo en las filas de una empresa
+    (`alias` de la regla): «centro hospitalario» es el cliente si «Menciones -
+    Empresa» dice «Centro Hosp. Serena del Mar», no en las demás notas."""
+    return [a for regla in _reglas_validas(reglas) if _es_de_la_empresa(regla, r, km) for a in regla.get('alias') or []]
+
+
+def contexto_con_alias_de_empresa(contexto: str, r: dict, km: dict, reglas: Sequence[dict]) -> str:
+    """El `Contexto analizado` muestra por qué la nota es de la empresa: si solo
+    la nombra con un `alias` de la regla, se añade esa oración, literal. Las
+    notas que ya la nombran de otra forma conservan su contexto."""
+    az = _az()
+    for regla in _reglas_validas(reglas):
+        pat = _patron(regla.get('alias'))
+        if not pat or not _es_de_la_empresa(regla, r, km) or pat.search(az.nz(contexto)):
+            continue
+        texto = az._texto_fila(r, km)
+        if cumple_regla_mencion(dict(regla, alias=[]), [az._titulo_fila(r, km), texto]):
+            continue
+        for o in _oraciones(texto):
+            if pat.search(az.nz(o)):
+                if len(o) > 500:        # una transcripción de radio sin puntos
+                    p = next((o.lower().find(a.lower()) for a in regla['alias'] if a.lower() in o.lower()), 0)
+                    o = o[max(0, p - 250):p + 250].strip()
+                return ('%s %s' % (contexto if contexto.strip(' -') else '', o)).strip()
+    return contexto
+
+
+def cumple_regla_mencion(regla: dict, textos: Sequence[str]) -> bool:
+    """¿La nota habla de verdad de la empresa? Sí, si nombra algo de `exige` o de
+    `alias`, o si `nombre` sale en la misma oración que una palabra de `junto_a`."""
+    az = _az()
+    exige, nombre = _patron(list(regla.get('exige') or []) + list(regla.get('alias') or [])), _patron(regla.get('nombre'))
     junto, fuera = _patron(regla.get('junto_a')), _patron(regla.get('excluye'))
     for texto in textos:
         if exige and exige.search(az.nz(texto)):
@@ -618,11 +661,10 @@ def aplicar_reglas_menciones(rows: List[dict], km: dict, reglas: Sequence[dict],
     («No aplica»). El subtema solo cambia si la regla trae `subtema`/`motivos`."""
     az = _az()
     n = 0
-    col, col_res = km.get('menciones', 'Menciones - Empresa'), km.get('resumen', 'Resumen - Aclaracion')
+    col_res = km.get('resumen', 'Resumen - Aclaracion')
     for regla in _reglas_validas(reglas):
-        emp = az.nz(regla['empresa'])
         for r in rows:
-            if r.get('is_duplicate') or emp not in az.nz(str(r.get(col) or r.get('Menciones - Empresa') or '')):
+            if r.get('is_duplicate') or not _es_de_la_empresa(regla, r, km):
                 continue
             resumen = str(r.get(col_res) or r.get('Resumen - Aclaracion') or '')
             textos = [az._titulo_fila(r, km), resumen if resumen.strip(' -') else str(r.get('CuerpoEs') or '')]

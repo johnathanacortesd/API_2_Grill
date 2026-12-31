@@ -47,7 +47,7 @@ from coherencia_texto import expandir_voceros, matriz_similitud, texto_noticia, 
 from precision_marca import (  # v4.95 (importa este módulo de forma perezosa)
     REGLA_HECHOS,
     TOPE_CONTEXTO_MODELO, aplicar_reglas_menciones, aplicar_tipo_mencion, bloques_mismo_pasaje, consolidar_hechos,
-    accion_explicita, corregir_con_evidencia, garantizar_reconocimiento, mencion_de_lugar, nombrar_por_mayoria,
+    accion_explicita, contexto_con_alias_de_empresa, corregir_con_evidencia, garantizar_reconocimiento, mencion_de_lugar, nombrar_por_mayoria,
     oraciones_de_marca, reconocimiento_explicito, contexto_para_modelo,
     grupos_con_rotulo_fijo, guia_rotulos, motivo_alarma, regla_fija_aplica, restituir_rotulos,
     rotulo_valido, senales_tono, separados_por_mayoria, sugerencias_tono,
@@ -495,7 +495,7 @@ MODELO_DEFECTO = "gpt-6-luna"
 # v4.53: sello del analizador. El encabezado de la app lo muestra junto a
 # APP_VERSION; si el despliegue muestra un sello distinto (o "sin-sello"),
 # el contenedor NO corre este archivo aunque el encabezado diga otra versión.
-ANALYZER_BUILD = "v4.101-el-nombre-dice-lo-que-paso"  # v4.101: el subtema nombra a quien es y lo que anuncia el titular; v4.100: la denuncia, su desmentido y las respuestas llevan un subtema; v4.99: evidencia literal sobre el PKL de tono, subtema con su protagonista y vuelta de subtemas vecinos; v4.98: el subtema nombra lo que cuenta la mayoría de sus notas; v4.97: reconocimiento explícito = Positivo y segunda vuelta de hechos; v4.96: los Neutros con señales se releen y reglas por empresa; v4.95: la lectura manda en el tono y un subtema por hecho (v4.89: fusión por cuerpo, agrupación PKL, cachés, tema por subtema y lugares; v4.88: forma del subtema)
+ANALYZER_BUILD = "v4.102-alias-por-empresa"  # v4.102: alias que solo valen en las filas de una empresa; v4.101: el subtema nombra a quien es y lo que anuncia el titular; v4.100: la denuncia, su desmentido y las respuestas llevan un subtema; v4.99: evidencia literal sobre el PKL de tono, subtema con su protagonista y vuelta de subtemas vecinos; v4.98: el subtema nombra lo que cuenta la mayoría de sus notas; v4.97: reconocimiento explícito = Positivo y segunda vuelta de hechos; v4.96: los Neutros con señales se releen y reglas por empresa; v4.95: la lectura manda en el tono y un subtema por hecho (v4.89: fusión por cuerpo, agrupación PKL, cachés, tema por subtema y lugares; v4.88: forma del subtema)
 # v4.53: solo cambia el sello (la lógica del analizador no se toca en esta versión;
 # el cambio es de interfaz).
 JEV_URL_DEFECTO = "https://api.typesafe.ai/v1/systemone"
@@ -9921,6 +9921,12 @@ def enrich_rows_with_ai(
             [cfg['criterio_texto'] or str(CRITERIOS_TONO.get(cfg['criterio'], '') or ''),
              'EJEMPLOS YA REVISADOS DE ESTE CLIENTE (fragmento -> tono / subtema: motivo). Compara cada '
              'nota con el más parecido:'] + ['- %s' % x for x in extra['ejemplos']])
+    # v4.102: el modelo también sabe qué palabras son el cliente en esas notas.
+    _alias_emp = ['En las notas de %s, «%s» es el CLIENTE.' % (r['empresa'], '» y «'.join(r['alias']))
+                  for r in cfg['reglas_menciones'] if isinstance(r, dict) and r.get('empresa') and r.get('alias')]
+    if _alias_emp:
+        cfg['criterio_texto'] = '\n'.join(
+            [cfg['criterio_texto'] or str(CRITERIOS_TONO.get(cfg['criterio'], '') or '')] + _alias_emp)
     cfg['guia_subtema'] = '\n'.join(
         x for x in (cfg['guia_subtema'], cfg['guia_subtema'] and REGLA_HECHOS,
                     guia_rotulos(cfg['rotulos_fijos'])) if x)
@@ -10000,6 +10006,9 @@ def enrich_rows_with_ai(
             row['Contexto analizado'] = _contexto_con_titulo_y_extension(
                 ctx, _titulo_fila(row, km), _texto_fila(row, km),
                 brand, alias_ctx, cfg.get('voceros') or [])
+            # v4.102: «centro hospitalario» cuenta solo en las filas de su empresa.
+            row['Contexto analizado'] = contexto_con_alias_de_empresa(
+                row['Contexto analizado'], row, km, cfg['reglas_menciones'])
     _ULTIMO_RESUMEN['contexto_cuerpo_menor_403'] = CONTEXTO_CUERPO_CORTO['filas']
 
     _etapa('Contexto de la marca')
@@ -10683,7 +10692,7 @@ def enrich_rows_with_ai(
         _ULTIMO_RESUMEN['subtemas_forma_absoluta'] = _abs
     _ULTIMO_RESUMEN.pop('reconocimientos_positivos', None)
     if tone_model is None and cfg['tono_por_lectura'] and cfg['columnas_ia'] != 'subtema':
-        _rec = garantizar_reconocimiento(rows, km, terminos_marca)
+        _rec = garantizar_reconocimiento(rows, km, terminos_marca, cfg['reglas_menciones'])
         if _rec:
             _ULTIMO_RESUMEN['reconocimientos_positivos'] = len(_rec)
     _ULTIMO_RESUMEN.pop('foto_relacionado', None)
@@ -10701,7 +10710,7 @@ def enrich_rows_with_ai(
     _avisos: List[dict] = []
     _ULTIMO_RESUMEN.pop('evidencia_sobre_pkl', None)
     if tone_model is not None and cfg['evidencia_sobre_pkl'] and cfg['columnas_ia'] != 'subtema':
-        _avisos = corregir_con_evidencia(rows, km, terminos_marca)
+        _avisos = corregir_con_evidencia(rows, km, terminos_marca, cfg['reglas_menciones'])
         if _avisos:
             _ULTIMO_RESUMEN['evidencia_sobre_pkl'] = {
                 'corregidas': sum(1 for a in _avisos if a['a'] != a['de']),

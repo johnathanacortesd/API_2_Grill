@@ -2210,7 +2210,8 @@ def evidencia_solo_pkl(rows: List[dict], km: dict, ai_extra: dict) -> dict:
             grupos.setdefault(marca_de_fila(r, rep, km)[0], []).append(r)
     revisar, cambios, avisos = [], 0, 0
     for marca, sub in grupos.items():
-        hallados = corregir_con_evidencia(sub, km, [marca] + list(rep.get(marca) or []))
+        hallados = corregir_con_evidencia(sub, km, [marca] + list(rep.get(marca) or []),
+                                          ai_extra.get("reglas_menciones") or [])
         cambios += sum(1 for a in hallados if a["a"] != a["de"])
         avisos += sum(1 for a in hallados if a["a"] == a["de"])
         revisar.extend(_avisos_por_revisar(sub, km, hallados))

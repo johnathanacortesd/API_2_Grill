@@ -29,6 +29,9 @@
         "Centro Médico Serena del Mar",
         "Henry Gallardo"
       ],
+      "alias": [
+        "centro hospitalario"
+      ],
       "junto_a": [
         "hospital",
         "clínica",
